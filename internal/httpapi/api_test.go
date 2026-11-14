@@ -428,6 +428,59 @@ func TestPlaylistPointsToTheProxy(t *testing.T) {
 	}
 }
 
+func TestGuideComesFromTheFirstAccountWithProgrammes(t *testing.T) {
+	const (
+		missing  = `<html><head><title>XC_VM - Debug Mode</title></head><body><div class="notfound-404"><h1>XC_VM</h1><h2>EPG_FILE_MISSING</h2></div><p>Cached EPG files are missing.</p></body></html>`
+		channels = `<?xml version="1.0" encoding="utf-8" ?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv generator-info-name="panel"><channel id=""><display-name>RTK 1</display-name></channel></tv>`
+		full     = `<?xml version="1.0" encoding="utf-8" ?><tv><channel id="one.co"><display-name>One</display-name></channel><programme start="20261114120000 +0000" stop="20261114130000 +0000" channel="one.co"><title>News</title></programme></tv>`
+		latin1   = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<tv><channel id=\"es\"><display-name>Espa\xf1a & Co</display-name></channel><programme channel=\"es\"><title>Noticias</title></programme></tv>"
+	)
+	cases := []struct {
+		name   string
+		guides []string // an empty guide answers 404
+		want   string   // an empty want expects no guide at all
+	}{
+		{"error pages and guides without programmes are skipped", []string{"", missing, channels, full, latin1}, full},
+		{"a guide players read despite its faults is kept", []string{missing, latin1}, latin1},
+		{"a compressed guide passes as it came", []string{channels, gzipText(t, full)}, gzipText(t, full)},
+		{"no account holds a guide", []string{"", missing, channels}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var panels []*testkit.Panel
+			for _, guide := range c.guides {
+				panel := testkit.NewPanel(t)
+				panel.SetGuide(guide)
+				panels = append(panels, panel)
+			}
+			s := newStand(t, panels...)
+			address := fmt.Sprintf("%s/xmltv.php?username=%s&password=%s", s.front.URL, testkit.ViewerName, testkit.ViewerPassword)
+
+			status, _, body := s.get(address)
+
+			switch {
+			case c.want == "" && status != http.StatusBadGateway:
+				t.Fatalf("status %d, want 502: %q", status, body)
+			case c.want != "" && (status != http.StatusOK || string(body) != c.want):
+				t.Fatalf("status %d: %q", status, body)
+			}
+		})
+	}
+}
+
+func gzipText(t *testing.T, text string) string {
+	t.Helper()
+	var packed bytes.Buffer
+	writer := gzip.NewWriter(&packed)
+	if _, err := writer.Write([]byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return packed.String()
+}
+
 func TestLiveChannelsPlayThroughTheAPI(t *testing.T) {
 	panel := testkit.NewPanel(t)
 	panel.SetList("get_live_categories", `[{"category_id":"1","category_name":"News"}]`)

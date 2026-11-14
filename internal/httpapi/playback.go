@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -139,32 +138,4 @@ func writeEntries(w io.Writer, section *catalog.Section, base, credentials strin
 		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n", attribute(title.EPG), attribute(title.Name), attribute(title.Icon), attribute(names[title.Categories[0]]), attribute(title.Name))
 		fmt.Fprintf(w, "%s/%s/%s/%d.%s\n", base, segment, credentials, title.ID, extension)
 	}
-}
-
-func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
-	if s.authenticate(r.FormValue("username"), r.FormValue("password")) == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	for _, account := range s.pool.All() {
-		request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, account.Client.GuideURL(), nil)
-		if err != nil {
-			continue
-		}
-		request.Header.Set("User-Agent", s.pool.UserAgent())
-		response, err := s.pool.APIClient().Do(request)
-		if err != nil {
-			slog.Warn("guide unavailable", "error", account.Client.Sanitize(err))
-			continue
-		}
-		if response.StatusCode != http.StatusOK {
-			response.Body.Close()
-			continue
-		}
-		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-		_, _ = io.Copy(w, response.Body)
-		response.Body.Close()
-		return
-	}
-	http.Error(w, "guide unavailable", http.StatusBadGateway)
 }

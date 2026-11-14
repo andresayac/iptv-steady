@@ -320,7 +320,7 @@ accounts:
 - Channels requested as HLS, or that answer a `.ts` request with an HLS playlist, are redirected to the provider. That exposes its address to the player and leaves those channels without account switching. Providers that only offer HLS should publish `sections: [vod, series]`.
 - Identity is based on names, years and posters. The same film under unrelated names stays duplicated.
 - A title appears only in the first category its provider gives it, even when the provider lists it in several.
-- The guide comes from the first account that answers. Catch-up is not supported.
+- The guide comes from the first account whose guide lists programmes; an error page or a guide without programmes sends the request to the next account. Guides are not merged, so a channel whose guide id that account does not list shows no programmes. Catch-up is not supported.
 
 ## Scale
 

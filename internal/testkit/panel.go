@@ -76,6 +76,7 @@ type Panel struct {
 	assets   map[string]*asset
 	lists    map[string]string
 	series   map[string]string
+	guide    string
 	limit    int
 	active   int
 	requests []Request
@@ -155,6 +156,14 @@ func (p *Panel) SetSeries(id, body string) {
 	p.series[id] = body
 }
 
+// SetGuide makes xmltv.php answer 200 with this body, as real panels do even when it is an error
+// page. Without a guide it answers 404.
+func (p *Panel) SetGuide(body string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.guide = body
+}
+
 // SetBroken makes the API answer 500, as a provider outage does.
 func (p *Panel) SetBroken(broken bool) {
 	p.mu.Lock()
@@ -188,8 +197,12 @@ func (p *Panel) Requests(path string) []Request {
 }
 
 func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/player_api.php" {
+	switch r.URL.Path {
+	case "/player_api.php":
 		p.serveAPI(w, r)
+		return
+	case "/xmltv.php":
+		p.serveGuide(w, r)
 		return
 	}
 	item, fault, allowed := p.admit(r)
@@ -254,6 +267,18 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request) {
 	default:
 		fmt.Fprint(w, `[]`)
 	}
+}
+
+func (p *Panel) serveGuide(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	guide := p.guide
+	p.mu.Unlock()
+	if guide == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	fmt.Fprint(w, guide)
 }
 
 func parseRange(header string, size int64) (start, end int64, partial, valid bool) {
