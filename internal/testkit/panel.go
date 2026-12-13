@@ -81,6 +81,7 @@ type Panel struct {
 	active   int
 	requests []Request
 	broken   bool
+	expired  bool
 }
 
 func NewPanel(t testing.TB) *Panel {
@@ -171,6 +172,13 @@ func (p *Panel) SetBroken(broken bool) {
 	p.broken = broken
 }
 
+// SetExpired makes the status check report the login as expired.
+func (p *Panel) SetExpired(expired bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.expired = expired
+}
+
 // SetLimit makes the panel refuse streams beyond this many at once.
 func (p *Panel) SetLimit(limit int) {
 	p.mu.Lock()
@@ -249,13 +257,15 @@ func (p *Panel) leave() {
 
 func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
-	broken, action := p.broken, r.URL.Query().Get("action")
+	broken, expired, action := p.broken, p.expired, r.URL.Query().Get("action")
 	list, listed := p.lists[action]
 	series := p.series[r.URL.Query().Get("series_id")]
 	p.mu.Unlock()
 	switch {
 	case broken:
 		http.Error(w, "outage", http.StatusInternalServerError)
+	case action == "" && expired:
+		fmt.Fprint(w, `{"user_info":{"auth":1,"status":"Expired","exp_date":"1000000000","active_cons":"0","max_connections":"3"}}`)
 	case action == "":
 		fmt.Fprint(w, `{"user_info":{"auth":1,"status":"Active","exp_date":"1900000000","active_cons":"0","max_connections":"3"}}`)
 	case action == "get_series_info":

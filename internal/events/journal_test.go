@@ -99,3 +99,15 @@ func TestOldFilesAreRemoved(t *testing.T) {
 		t.Fatalf("events = %d", len(recorded))
 	}
 }
+
+type collected []Event
+
+func (c *collected) Record(event Event) { *c = append(*c, event) }
+
+func TestTeeGivesEveryRecorderTheSameTime(t *testing.T) {
+	var first, second collected
+	Tee(&first, &second).Record(Event{Kind: Stalled})
+	if len(first) != 1 || len(second) != 1 || first[0].Time.IsZero() || !first[0].Time.Equal(second[0].Time) {
+		t.Fatalf("first = %+v, second = %+v", first, second)
+	}
+}

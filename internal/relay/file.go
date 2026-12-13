@@ -21,12 +21,13 @@ const (
 	waitingToContinue = "waiting for more data"
 )
 
-// fileSession serves one HTTP request for a movie or an episode. After start, its state belongs to the pump goroutine, except what the viewer side reads: queue, arrived, firstByte and serving.
+// fileSession serves one HTTP request for a movie or an episode. After start, its state belongs to the pump goroutine, except what the viewer side reads: queue, arrived, answered, firstByte and serving.
 type fileSession struct {
 	playback
 	want      byteRange
 	queue     *queue
 	arrived   time.Time
+	answered  time.Time
 	firstByte int64
 	serving   atomic.Pointer[Source]
 
@@ -100,12 +101,14 @@ func (s *fileSession) start(ctx context.Context) (*upstream, error) {
 			if mustMatch && e.holdsOtherFile(s.media.Kind, source, bound.total) {
 				continue
 			}
+			began := time.Now()
 			up, err := e.open(ctx, s.firstRequest(source))
 			if err == nil && mustMatch && up.total != bound.total {
 				up.close()
 				err = errDifferentFile
 			}
 			if err == nil {
+				s.answered = began
 				s.adopt(up)
 				return up, nil
 			}
@@ -113,7 +116,7 @@ func (s *fileSession) start(ctx context.Context) (*upstream, error) {
 				return nil, err
 			}
 			last = err
-			s.noteOpenFailure(source, err)
+			s.noteOpenFailure(source, err, time.Since(began))
 		}
 	}
 	return nil, last
@@ -127,13 +130,17 @@ func (s *fileSession) firstRequest(source Source) openRequest {
 	}
 }
 
-func (s *fileSession) noteOpenFailure(source Source, err error) {
-	kind := events.Rejected
+// noteOpenFailure records, when the account is to blame, how long the attempt kept the viewer waiting.
+func (s *fileSession) noteOpenFailure(source Source, err error, took time.Duration) {
+	event := events.Event{Kind: events.Rejected, Account: source.Account, Detail: err.Error()}
 	if errors.Is(err, errDeadLink) {
-		kind = events.DeadLink
+		event.Kind = events.DeadLink
 		s.engine.markDead(s.media.Kind, source)
 	}
-	s.record(events.Event{Kind: kind, Account: source.Account, Detail: err.Error()})
+	if countsAgainstAccount(err) && !errors.Is(err, errDifferentFile) {
+		event.DowntimeMS = max(took.Milliseconds(), 1)
+	}
+	s.record(event)
 }
 
 func (s *fileSession) adopt(up *upstream) {
@@ -210,7 +217,12 @@ func (s *fileSession) noteWait(waited time.Duration, offset int64, activity stri
 	if waited < s.engine.file.StarvedAfter {
 		return
 	}
-	s.record(events.Event{Kind: events.Starved, Account: s.serving.Load().Account, Position: offset, DowntimeMS: waited.Milliseconds(), Detail: activity})
+	event := events.Event{Kind: events.Starved, Account: s.serving.Load().Account, Position: offset, DowntimeMS: waited.Milliseconds(), Detail: activity}
+	if activity == waitingToStart {
+		// Never zero, so that readers can tell it was measured.
+		event.OpenMS = max((waited - s.answered.Sub(s.arrived)).Milliseconds(), 1)
+	}
+	s.record(event)
 }
 
 func (s *fileSession) pump(ctx context.Context, up *upstream) {

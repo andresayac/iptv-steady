@@ -51,6 +51,16 @@ When a provider misbehaves during a movie:
 
 A failed title never splices a different file into a stream, because the result would be corrupt.
 
+### Which copy plays first
+
+When several accounts carry a title, the best copy plays first:
+
+1. **Quality decides first.** The scores in `catalog.copy_traits` rank the copies: Latin American Spanish over subtitles, anything over CAM.
+2. **Then how each account has really played at that hour.** Pauses, interruptions and lost streams count against the account that caused them, per GB it delivered and by hour of the day, and old trouble fades. A provider that crawls at 3 a.m. loses 3 a.m., and keeps most of its afternoon.
+3. That record adds at most `ranking.weight` points to a copy, 15 in the example. An account that plays better can overturn a small difference in quality, such as a `1080p` tag worth 5, but never a large one: a CAM copy never wins by playing smoothly.
+
+A new account is trusted until it has played about `ranking.trial` of video, so it is tried right away wherever its copy is as good as the others, and keeps its place only if it plays well. Restarting forgets nothing: the record is rebuilt from the saved events. An account whose provider reports the login refused or expired goes last, whatever its record. With `weight: 0`, copies follow their quality and then the order of the accounts.
+
 ## Measured results
 
 <picture>
@@ -133,6 +143,8 @@ Hour
 
 An interruption is a problem with the provider, and most are repaired without the viewer noticing. A pause is time the player spent waiting with nothing left to receive. `interrupted/GB` compares accounts fairly, whichever one carries the most traffic.
 
+The report ends with the ranking the server uses right now: for movies and for channels, each account's recent GB, seconds of waiting per GB, and the points it adds to its copies at each hour of the day. An account that has not played yet shows full points.
+
 | Command | Purpose |
 |---|---|
 | `serve` | Start the proxy (default) |
@@ -163,7 +175,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 
 ## Configuration
 
-`config.yaml`, copied from `config.example.yaml`, holds all behavior. Secrets live in `.env` and are referenced as `${NAME}`. Accounts are listed in order of preference. Neither file is committed.
+`config.yaml`, copied from `config.example.yaml`, holds all behavior. Secrets live in `.env` and are referenced as `${NAME}`. Accounts are listed in order of preference, which settles ties between copies. Neither file is committed.
 
 | Section | Controls |
 |---|---|
@@ -175,7 +187,8 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 | `catalog.merge` | Which sections join the copies of a title into one entry |
 | `catalog.identity` | How titles are recognized as the same |
 | `catalog.categories` | Category names, joining and order, shared or per section |
-| `catalog.copy_traits` | Which copy of a title plays first |
+| `catalog.copy_traits` | Which copy of a title plays first, and labels such as `[CAM]` |
+| `ranking` | How much each account's record at that hour weighs on which copy plays first |
 
 Restart after changing the configuration. Catalog rules apply right away from the saved catalogs, with no new requests to your providers, and channel numbers stay the same when you rename or join categories.
 

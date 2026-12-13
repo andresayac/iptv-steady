@@ -56,18 +56,24 @@ type stand struct {
 	pool     *accounts.Pool
 	engine   *relay.Engine
 	recorder *memoryRecorder
+	ranker   relay.Ranker
 	front    *httptest.Server
 	media    relay.Media
 }
 
 func newStand(t *testing.T, tune func(*config.Config), media relay.Media, panels ...*testkit.Panel) *stand {
 	t.Helper()
+	return newRankedStand(t, tune, nil, media, panels...)
+}
+
+func newRankedStand(t *testing.T, tune func(*config.Config), ranker relay.Ranker, media relay.Media, panels ...*testkit.Panel) *stand {
+	t.Helper()
 	cfg := testkit.Config(t, panels...)
 	if tune != nil {
 		tune(cfg)
 	}
-	s := &stand{t: t, cfg: cfg, pool: accounts.NewPool(cfg), recorder: &memoryRecorder{}, media: media}
-	s.engine = relay.NewEngine(cfg.File, cfg.Live, s.pool, s.recorder)
+	s := &stand{t: t, cfg: cfg, pool: accounts.NewPool(cfg), recorder: &memoryRecorder{}, ranker: ranker, media: media}
+	s.engine = relay.NewEngine(cfg.File, cfg.Live, s.pool, s.recorder, s.ranker)
 	viewer := relay.Viewer{User: "viewer", Player: "test-player"}
 	s.front = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.media.Kind == xtream.Live {
@@ -309,7 +315,19 @@ func TestSlowFirstAnswerCountsAsAWait(t *testing.T) {
 
 	requireIntact(t, s.fetch(http.MethodGet, ""), content)
 
-	requireKinds(t, s.recorder, events.Starved)
+	requireKinds(t, s.recorder, events.Starved, events.Rejected)
+	for _, event := range s.recorder.all() {
+		switch event.Kind {
+		case events.Rejected:
+			if event.Account != testkit.AccountName(0) || event.DowntimeMS < 400 {
+				t.Fatalf("rejection = %+v; it should carry the time the silent account cost", event)
+			}
+		case events.Starved:
+			if event.Account != testkit.AccountName(1) || event.OpenMS <= 0 || event.OpenMS >= event.DowntimeMS-400 {
+				t.Fatalf("wait = %+v; the answering account should only own its share of the wait", event)
+			}
+		}
+	}
 }
 
 func TestServedBytesAreCountedPerConnection(t *testing.T) {
@@ -391,6 +409,82 @@ func TestBusyAccountIsTriedLast(t *testing.T) {
 	requireIntact(t, s.fetch(http.MethodGet, ""), content)
 	if len(first.Requests(firstPath)) != 0 {
 		t.Fatal("the account at its connection limit was used first")
+	}
+}
+
+// fixedPoints ranks accounts by fixed points, as if they had earned them.
+type fixedPoints map[string]float64
+
+func (f fixedPoints) Points(account string, _ bool, _ time.Time) float64 { return f[account] }
+
+func requireServedBy(t *testing.T, s *stand, want int) {
+	t.Helper()
+	eventually(t, "the served event", func() bool { return slices.Contains(s.recorder.kinds(), events.Served) })
+	for _, event := range s.recorder.all() {
+		if event.Kind == events.Served && event.Account != testkit.AccountName(want) {
+			t.Fatalf("served by %s; want %s", event.Account, testkit.AccountName(want))
+		}
+	}
+}
+
+func TestAccountThatPlaysBetterGoesFirst(t *testing.T) {
+	first, second := testkit.NewPanel(t), testkit.NewPanel(t)
+	content := testkit.Content(fileSize)
+	first.AddMovie("10", "mp4", content)
+	second.AddMovie("20", "mp4", content)
+	points := fixedPoints{testkit.AccountName(0): 2, testkit.AccountName(1): 14}
+	s := newRankedStand(t, nil, points, movie(source(0, "10", "mp4"), source(1, "20", "mp4")), first, second)
+
+	requireIntact(t, s.fetch(http.MethodGet, ""), content)
+	requireServedBy(t, s, 1)
+}
+
+func TestPointsOvercomeOnlySmallQualityGaps(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		quality int
+		want    int
+	}{
+		{"a tag worth less than the points", 5, 1},
+		{"a CAM copy, however fast its account", -1000, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := testkit.NewPanel(t), testkit.NewPanel(t)
+			content := testkit.Content(fileSize)
+			first.AddMovie("10", "mp4", content)
+			second.AddMovie("20", "mp4", content)
+			slow := source(0, "10", "mp4")
+			fast := source(1, "20", "mp4")
+			fast.Quality = tc.quality
+			if tc.quality > 0 {
+				slow.Quality, fast.Quality = tc.quality, 0
+			}
+			points := fixedPoints{testkit.AccountName(0): 0, testkit.AccountName(1): 15}
+			s := newRankedStand(t, nil, points, movie(slow, fast), first, second)
+
+			requireIntact(t, s.fetch(http.MethodGet, ""), content)
+			requireServedBy(t, s, tc.want)
+		})
+	}
+}
+
+func TestExpiredAccountIsTriedLast(t *testing.T) {
+	first, second := testkit.NewPanel(t), testkit.NewPanel(t)
+	content := testkit.Content(fileSize)
+	firstPath := first.AddMovie("10", "mp4", content)
+	second.AddMovie("20", "mp4", content)
+	first.SetExpired(true)
+	s := newRankedStand(t, nil, fixedPoints{}, movie(source(0, "10", "mp4"), source(1, "20", "mp4")), first, second)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.pool.Run(ctx)
+	eventually(t, "the status checks", func() bool {
+		return s.pool.Get(testkit.AccountName(0)).Health() != nil && s.pool.Get(testkit.AccountName(1)).Health() != nil
+	})
+
+	requireIntact(t, s.fetch(http.MethodGet, ""), content)
+	if len(first.Requests(firstPath)) != 0 {
+		t.Fatal("the expired account was asked first")
 	}
 }
 

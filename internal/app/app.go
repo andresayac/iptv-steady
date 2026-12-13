@@ -15,6 +15,7 @@ import (
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/events"
 	"iptv-steady/internal/httpapi"
+	"iptv-steady/internal/ranking"
 	"iptv-steady/internal/relay"
 	"iptv-steady/internal/xtream"
 )
@@ -22,6 +23,7 @@ import (
 type App struct {
 	eventsDir string
 	journal   *events.Journal
+	board     *ranking.Board
 	pool      *accounts.Pool
 	catalog   *catalog.Manager
 	server    *httpapi.Server
@@ -39,8 +41,30 @@ func New(cfg *config.Config) (*App, error) {
 		journal.Close()
 		return nil, err
 	}
-	engine := relay.NewEngine(cfg.File, cfg.Live, pool, journal)
-	return &App{eventsDir: eventsDir, journal: journal, pool: pool, catalog: manager, server: httpapi.New(cfg, manager, pool, engine)}, nil
+	board := learnedBoard(cfg, eventsDir)
+	engine := relay.NewEngine(cfg.File, cfg.Live, pool, events.Tee(journal, board), rankerOf(board))
+	return &App{eventsDir: eventsDir, journal: journal, board: board, pool: pool, catalog: manager, server: httpapi.New(cfg, manager, pool, engine)}, nil
+}
+
+// learnedBoard starts the ranking from the events kept on disk, so a restart forgets nothing.
+func learnedBoard(cfg *config.Config, eventsDir string) *ranking.Board {
+	board := ranking.New(cfg.Ranking)
+	if !board.Enabled() {
+		return board
+	}
+	recorded, err := events.Read(eventsDir, time.Now().AddDate(0, 0, -cfg.Events.RetentionDays))
+	if err != nil {
+		slog.Warn("ranking starts without past events", "error", err)
+	}
+	board.Load(recorded)
+	return board
+}
+
+func rankerOf(board *ranking.Board) relay.Ranker {
+	if !board.Enabled() {
+		return nil
+	}
+	return board
 }
 
 func (a *App) Close() { a.journal.Close() }
@@ -84,11 +108,18 @@ func writeCatalogSummary(out io.Writer, current *catalog.Catalog) {
 	table.Flush()
 }
 
-// Report prints playback events from the last days.
+// Report prints playback events from the last days, then how the accounts rank now.
 func (a *App) Report(out io.Writer, days int) error {
 	recorded, err := events.Read(a.eventsDir, time.Now().AddDate(0, 0, -days))
 	if err != nil {
 		return err
 	}
-	return events.WriteReport(out, recorded)
+	if err := events.WriteReport(out, recorded); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(a.pool.All()))
+	for _, account := range a.pool.All() {
+		names = append(names, account.Name)
+	}
+	return a.board.WriteReport(out, names, time.Now())
 }

@@ -26,6 +26,7 @@ type Config struct {
 	Live     Live      `yaml:"live"`
 	Details  Details   `yaml:"details"`
 	Events   Events    `yaml:"events"`
+	Ranking  Ranking   `yaml:"ranking"`
 	Catalog  Catalog   `yaml:"catalog"`
 }
 
@@ -125,6 +126,16 @@ type Details struct {
 
 type Events struct {
 	RetentionDays int `yaml:"retention_days"`
+}
+
+// Ranking orders the copies of a title by how their accounts have really played, after their quality.
+type Ranking struct {
+	// Weight is the most quality points that playback can add to a copy. Zero turns ranking off.
+	Weight int `yaml:"weight"`
+	// HalfLife is how long it takes for what an account did to count half as much.
+	HalfLife time.Duration `yaml:"half_life"`
+	// Trial is how much video an account with no record plays on trust before its own record counts.
+	Trial ByteSize `yaml:"trial"`
 }
 
 type Catalog struct {
@@ -297,6 +308,10 @@ func (c *Config) Validate() error {
 	reserve := c.File.Reserve
 	p.require(reserve.Empty < reserve.Low && reserve.Low < reserve.Full, "file.reserve needs empty < low < full")
 	p.require(reserve.MinSupply > 0 && reserve.MinSupply <= 1, "file.reserve.min_supply must be above 0 and at most 1")
+	p.require(c.Ranking.Weight >= 0, "ranking.weight must not be negative")
+	if c.Ranking.Weight > 0 {
+		p.positive(map[string]int64{"ranking.half_life": int64(c.Ranking.HalfLife), "ranking.trial": int64(c.Ranking.Trial)})
+	}
 	p.positive(c.timeouts())
 	p.positive(c.sizes())
 	if len(p) == 0 {

@@ -64,7 +64,7 @@ func standFor(t *testing.T, cfg *config.Config) *stand {
 		t.Fatal(err)
 	}
 	log := &recorder{}
-	engine := relay.NewEngine(cfg.File, cfg.Live, pool, log)
+	engine := relay.NewEngine(cfg.File, cfg.Live, pool, log, nil)
 	front := httptest.NewServer(httpapi.New(cfg, manager, pool, engine).Handler())
 	t.Cleanup(front.Close)
 	return &stand{t: t, cfg: cfg, pool: pool, manager: manager, recorder: log, front: front}

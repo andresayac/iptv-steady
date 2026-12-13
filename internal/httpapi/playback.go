@@ -87,7 +87,7 @@ func (s *Server) media(ctx context.Context, kind xtream.Kind, id int64) (relay.M
 func mediaOf(kind xtream.Kind, title *catalog.Title) relay.Media {
 	sources := make([]relay.Source, 0, len(title.Copies))
 	for _, version := range title.Copies {
-		sources = append(sources, relay.Source{Account: version.Account, ID: version.ID, Extension: version.Extension})
+		sources = append(sources, relay.Source{Account: version.Account, ID: version.ID, Extension: version.Extension, Quality: version.Score})
 	}
 	return relay.Media{Kind: kind, TitleID: title.ID, Title: title.Name, Sources: sources}
 }

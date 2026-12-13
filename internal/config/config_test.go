@@ -103,3 +103,18 @@ func TestExampleConfigurationIsValid(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRankingNeedsItsSettingsOnlyWhenOn(t *testing.T) {
+	if err := (&Config{}).Validate(); err != nil && strings.Contains(err.Error(), "ranking") {
+		t.Fatalf("ranking off should need nothing: %v", err)
+	}
+	err := (&Config{Ranking: Ranking{Weight: 15}}).Validate()
+	for _, want := range []string{"ranking.half_life must be positive", "ranking.trial must be positive"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error should mention %q: %v", want, err)
+		}
+	}
+	if err := (&Config{Ranking: Ranking{Weight: -1}}).Validate(); err == nil || !strings.Contains(err.Error(), "ranking.weight must not be negative") {
+		t.Fatalf("error = %v", err)
+	}
+}

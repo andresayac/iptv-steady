@@ -232,7 +232,8 @@ func (d *Details) series(ctx context.Context, title *catalog.Title) (*seriesEntr
 			if slots[slotKey] == nil {
 				slots[slotKey] = &episodeSlot{season: episode.season, number: episode.number, data: episode.data}
 			}
-			source := relay.Source{Account: title.Copies[i].Account, ID: text(episode.data["id"]), Extension: text(episode.data["container_extension"])}
+			version := title.Copies[i]
+			source := relay.Source{Account: version.Account, ID: text(episode.data["id"]), Extension: text(episode.data["container_extension"]), Quality: version.Score}
 			slots[slotKey].sources = append(slots[slotKey].sources, source)
 		}
 	}

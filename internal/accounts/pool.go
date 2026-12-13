@@ -60,6 +60,17 @@ func (a *Account) Blocked() bool {
 	return time.Now().UnixNano() < a.blockedUntil.Load()
 }
 
+// Refused reports that the provider's last answer to the status check refused the login or showed it expired.
+// A check that failed to get an answer proves nothing.
+func (a *Account) Refused() bool {
+	health := a.health.Load()
+	if health == nil || health.Err != "" {
+		return false
+	}
+	expires := health.Status.ExpiresAt
+	return !health.Status.Authorized || (expires > 0 && time.Now().Unix() > expires)
+}
+
 func (a *Account) Failed() {
 	if a.failures.Add(1) >= a.breakerFailures {
 		a.failures.Store(0)

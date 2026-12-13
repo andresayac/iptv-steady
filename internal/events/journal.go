@@ -43,8 +43,28 @@ type Event struct {
 	Position   int64     `json:"position,omitempty"`
 	Buffered   int64     `json:"buffered,omitempty"`
 	DowntimeMS int64     `json:"downtime_ms,omitempty"`
-	Bytes      int64     `json:"bytes,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
+	// OpenMS is, in a wait for the first data, the part spent on the account that answered: the rest went on accounts that failed before it.
+	OpenMS int64  `json:"open_ms,omitempty"`
+	Bytes  int64  `json:"bytes,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type Recorder interface {
+	Record(Event)
+}
+
+// Tee stamps each event once and passes it to every recorder, so they all see the same time.
+func Tee(recorders ...Recorder) Recorder { return tee(recorders) }
+
+type tee []Recorder
+
+func (t tee) Record(event Event) {
+	if event.Time.IsZero() {
+		event.Time = time.Now()
+	}
+	for _, recorder := range t {
+		recorder.Record(event)
+	}
 }
 
 const (
