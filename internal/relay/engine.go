@@ -41,6 +41,8 @@ type Recorder interface {
 // Ranker gives the points an account adds to the quality of its copies, from how it has played lately at this hour.
 type Ranker interface {
 	Points(account string, live bool, at time.Time) float64
+	// Weight is the most points an account can add.
+	Weight() int
 }
 
 type binding struct {
@@ -135,6 +137,24 @@ func (e *Engine) ranked(kind xtream.Kind, sources []Source) []Source {
 	}
 	slices.SortStableFunc(sources, func(a, b Source) int { return cmp.Compare(value[b], value[a]) })
 	return sources
+}
+
+// qualityMargin is how much lower in quality a copy can be and still be put first by its account's record.
+func (e *Engine) qualityMargin() int {
+	if e.ranker == nil {
+		return 0
+	}
+	return e.ranker.Weight()
+}
+
+// available reports whether a copy can be opened now without waiting for its account.
+func (e *Engine) available(kind xtream.Kind, source Source) bool {
+	account := e.pool.Get(source.Account)
+	if account == nil || account.Blocked() || account.Refused() || account.Full() {
+		return false
+	}
+	_, isDead := e.dead.Get(sourceKey(kind, source))
+	return !isDead
 }
 
 func (e *Engine) streamURL(kind xtream.Kind, source Source, extension string) string {

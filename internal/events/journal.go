@@ -29,6 +29,8 @@ const (
 	Starved Kind = "starved"
 	// Served closes a provider connection and carries the bytes it delivered.
 	Served Kind = "served"
+	// Outrun means another copy answered first while this one held the start of playback up.
+	Outrun Kind = "outrun"
 )
 
 type Event struct {

@@ -117,4 +117,7 @@ func TestRankingNeedsItsSettingsOnlyWhenOn(t *testing.T) {
 	if err := (&Config{Ranking: Ranking{Weight: -1}}).Validate(); err == nil || !strings.Contains(err.Error(), "ranking.weight must not be negative") {
 		t.Fatalf("error = %v", err)
 	}
+	if err := (&Config{File: File{RaceAfter: -1}}).Validate(); err == nil || !strings.Contains(err.Error(), "file.race_after must not be negative") {
+		t.Fatalf("error = %v", err)
+	}
 }

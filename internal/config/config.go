@@ -77,6 +77,7 @@ type File struct {
 	ReadAhead         ByteSize        `yaml:"read_ahead"`
 	ChunkSize         ByteSize        `yaml:"chunk_size"`
 	OpenTimeout       time.Duration   `yaml:"open_timeout"`
+	RaceAfter         time.Duration   `yaml:"race_after"`
 	ReopenTimeout     time.Duration   `yaml:"reopen_timeout"`
 	OpenPasses        int             `yaml:"open_passes"`
 	StallTimeout      time.Duration   `yaml:"stall_timeout"`
@@ -308,6 +309,7 @@ func (c *Config) Validate() error {
 	reserve := c.File.Reserve
 	p.require(reserve.Empty < reserve.Low && reserve.Low < reserve.Full, "file.reserve needs empty < low < full")
 	p.require(reserve.MinSupply > 0 && reserve.MinSupply <= 1, "file.reserve.min_supply must be above 0 and at most 1")
+	p.require(c.File.RaceAfter >= 0, "file.race_after must not be negative")
 	p.require(c.Ranking.Weight >= 0, "ranking.weight must not be negative")
 	if c.Ranking.Weight > 0 {
 		p.positive(map[string]int64{"ranking.half_life": int64(c.Ranking.HalfLife), "ranking.trial": int64(c.Ranking.Trial)})

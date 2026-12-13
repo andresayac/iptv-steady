@@ -69,6 +69,9 @@ func New(cfg config.Ranking) *Board {
 
 func (b *Board) Enabled() bool { return b.cfg.Weight > 0 }
 
+// Weight is the most points an account can add to a copy.
+func (b *Board) Weight() int { return b.cfg.Weight }
+
 // Record learns from a playback event. Events must carry their time.
 func (b *Board) Record(event events.Event) {
 	if !b.Enabled() || event.Account == "" {
@@ -105,6 +108,8 @@ func measure(event events.Event) (gigabytes, cost float64, counts bool) {
 	case events.Rejected:
 		// Without a time, the account was not to blame: the copy was another file, or the provider ignored a range.
 		return 0, max(seconds(event.DowntimeMS), interruptionCost), event.DowntimeMS > 0
+	case events.Outrun:
+		return 0, seconds(event.DowntimeMS), event.DowntimeMS > 0
 	}
 	return 0, 0, false
 }

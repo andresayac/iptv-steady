@@ -20,6 +20,7 @@ const (
 	writeStep         = 8 << 10
 	crawlEvery        = 100 * time.Millisecond
 	gapLasts          = 400 * time.Millisecond
+	lateBy            = 400 * time.Millisecond
 	trickleEvery      = 20 * time.Millisecond
 	livePacket        = 188
 	livePackets       = 7
@@ -48,6 +49,8 @@ const (
 	ErrorPage
 	// Playlist answers an HLS playlist instead of a transport stream.
 	Playlist
+	// Late answers only after a while, then normally.
+	Late
 )
 
 type Fault struct {
@@ -317,6 +320,14 @@ func flush(w http.ResponseWriter) {
 }
 
 func serveFile(w http.ResponseWriter, r *http.Request, content []byte, fault Fault) {
+	if fault.Kind == Late {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(lateBy):
+		}
+		fault = Fault{}
+	}
 	size := int64(len(content))
 	start, end, partial, valid := parseRange(r.Header.Get("Range"), size)
 	if !valid {

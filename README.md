@@ -59,6 +59,8 @@ When several accounts carry a title, the best copy plays first:
 2. **Then how each account has really played at that hour.** Pauses, interruptions and lost streams count against the account that caused them, per GB it delivered and by hour of the day, and old trouble fades. A provider that crawls at 3 a.m. loses 3 a.m., and keeps most of its afternoon.
 3. That record adds at most `ranking.weight` points to a copy, 15 in the example. An account that plays better can overturn a small difference in quality, such as a `1080p` tag worth 5, but never a large one: a CAM copy never wins by playing smoothly.
 
+When a movie or an episode starts and its first copy has not answered after `file.race_after`, the next one that could have ranked first opens beside it, on another account, and the first to answer plays; the other is closed at once. The viewer waits `race_after` plus the other copy's answer instead of the whole wait, and the slow account is charged `race_after`, so the ranking learns it. A race uses a second connection for a moment, and never while a viewer reads on in a file already playing. Channels do not race yet.
+
 A new account is trusted until it has played about `ranking.trial` of video, so it is tried right away wherever its copy is as good as the others, and keeps its place only if it plays well. Restarting forgets nothing: the record is rebuilt from the saved events. An account whose provider reports the login refused or expired goes last, whatever its record. With `weight: 0`, copies follow their quality and then the order of the accounts.
 
 ## Measured results
@@ -179,7 +181,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 
 | Section | Controls |
 |---|---|
-| `file` | Movies and episodes: read-ahead, stall detection, reactions by buffered video, retries, recovery budget |
+| `file` | Movies and episodes: read-ahead, racing slow starts, stall detection, reactions by buffered video, retries, recovery budget |
 | `live` | Channels: stall detection and reconnection |
 | `upstream` | Timeouts, account polling, circuit breaker |
 | `catalog.filters` | What to hide. Adult content is blocked by default |

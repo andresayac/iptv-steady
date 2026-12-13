@@ -97,26 +97,22 @@ func (s *fileSession) start(ctx context.Context) (*upstream, error) {
 		if pass > 0 && !sleep(ctx, delayFor(e.file.RetryDelays, pass)) {
 			return nil, ctx.Err()
 		}
+		var candidates []Source
 		for _, source := range e.ordered(s.media, preferred) {
-			if mustMatch && e.holdsOtherFile(s.media.Kind, source, bound.total) {
-				continue
+			if !mustMatch || !e.holdsOtherFile(s.media.Kind, source, bound.total) {
+				candidates = append(candidates, source)
 			}
-			began := time.Now()
-			up, err := e.open(ctx, s.firstRequest(source))
-			if err == nil && mustMatch && up.total != bound.total {
-				up.close()
-				err = errDifferentFile
-			}
-			if err == nil {
-				s.answered = began
-				s.adopt(up)
-				return up, nil
-			}
-			if ctx.Err() != nil || errors.Is(err, errUnsatisfiable) {
-				return nil, err
-			}
+		}
+		up, err := s.race(ctx, candidates, mustMatch, bound.total)
+		if err == nil {
+			s.adopt(up)
+			return up, nil
+		}
+		if ctx.Err() != nil || errors.Is(err, errUnsatisfiable) {
+			return nil, err
+		}
+		if !errors.Is(err, errNoSources) {
 			last = err
-			s.noteOpenFailure(source, err, time.Since(began))
 		}
 	}
 	return nil, last

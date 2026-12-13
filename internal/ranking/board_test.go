@@ -143,3 +143,13 @@ func TestRefusalsCountOnlyWhenTheAccountIsToBlame(t *testing.T) {
 		t.Fatal("only a refusal that kept the viewer waiting should count")
 	}
 }
+
+func TestLosingTheStartCostsTheTimeItHeldUp(t *testing.T) {
+	board := New(settings)
+	board.Record(events.Event{Time: at(1, 20), Kind: events.Outrun, Media: string(xtream.VOD), Account: "late", DowntimeMS: 1500})
+	// Over the 2 GB trial, 1.5 s is 0.75 s/GB on any hour, and its own hour counts it once more.
+	there, elsewhere := board.CostPerGB("late", false, at(1, 20)), board.CostPerGB("late", false, at(1, 8))
+	if there != 1.5 || elsewhere != 0.75 {
+		t.Fatalf("cost at 20:00 = %.2f s/GB, at 08:00 = %.2f s/GB", there, elsewhere)
+	}
+}

@@ -50,6 +50,9 @@ file:
   read_ahead: 64MiB
   chunk_size: 64KiB
   open_timeout: 8s
+  # When the copy being opened has not answered after this long, the next copy opens beside it, on another
+  # account, and the first to answer plays. Only a copy that ranking could have put first races. 0 waits for each in turn.
+  race_after: 1500ms
   reopen_timeout: 5s
   open_passes: 2
   stall_timeout: 5s
