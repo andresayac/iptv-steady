@@ -5,11 +5,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -395,6 +398,27 @@ func TestProviderOutageKeepsItsLastGoodCatalog(t *testing.T) {
 	}
 	if rows := restarted.rows("get_vod_streams"); len(rows) != 2 {
 		t.Fatalf("rows after restart = %v", rows)
+	}
+}
+
+func TestPeekingAtTheSavedCatalogWritesNothing(t *testing.T) {
+	panel, _ := libraryPanel(t, "10", testkit.Content(1024))
+	s := newStand(t, panel)
+	s.sync()
+	ids := filepath.Join(s.cfg.DataDir, "ids.json")
+	if err := os.Remove(ids); err != nil {
+		t.Fatal(err)
+	}
+
+	beside := standFor(t, s.cfg)
+	if !beside.manager.Peek() {
+		t.Fatal("the saved catalog should be read")
+	}
+	if rows := beside.rows("get_vod_streams"); len(rows) != 1 {
+		t.Fatalf("rows = %v", rows)
+	}
+	if _, err := os.Stat(ids); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("peeking wrote the IDs the proxy owns: %v", err)
 	}
 }
 

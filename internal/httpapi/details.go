@@ -124,7 +124,7 @@ func (d *Details) movieLength(title *catalog.Title) time.Duration {
 	if json.Unmarshal(body, &parsed) != nil {
 		return 0
 	}
-	return lengthOf(parsed.Info)
+	return xtream.Info(parsed.Info).RunningTime()
 }
 
 func (d *Details) warm(title *catalog.Title) {
@@ -135,26 +135,6 @@ func (d *Details) warm(title *catalog.Title) {
 		defer d.warming.Delete(title.ID)
 		d.movie(context.Background(), title)
 	}()
-}
-
-// lengthOf reads the running time panels give in a title's info: duration_secs, or duration as HH:MM:SS.
-func lengthOf(info map[string]any) time.Duration {
-	if seconds := number(info["duration_secs"]); seconds > 0 {
-		return time.Duration(seconds) * time.Second
-	}
-	parts := strings.Split(text(info["duration"]), ":")
-	if len(parts) != 3 {
-		return 0
-	}
-	var total time.Duration
-	for i, unit := range []time.Duration{time.Hour, time.Minute, time.Second} {
-		value, err := strconv.Atoi(strings.TrimSpace(parts[i]))
-		if err != nil || value < 0 {
-			return 0
-		}
-		total += time.Duration(value) * unit
-	}
-	return total
 }
 
 // fetchMovieInfo prefers a copy that has a synopsis and keeps the first answer as a last resort.
@@ -322,7 +302,7 @@ func (d *Details) assemble(title *catalog.Title, slots map[[2]int]*episodeSlot, 
 			id := d.catalog.IDs().AssignEpisode(title.ID, slot.season, slot.number)
 			entry.episodes[id] = slot.sources
 			if info, ok := slot.data["info"].(map[string]any); ok {
-				entry.lengths[id] = lengthOf(info)
+				entry.lengths[id] = xtream.Info(info).RunningTime()
 			}
 			slot.data["id"] = strconv.FormatInt(id, 10)
 			slot.data["season"] = slot.season

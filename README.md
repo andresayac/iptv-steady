@@ -154,8 +154,19 @@ The report ends with the ranking the server uses right now: for movies and for c
 | `serve` | Start the proxy (default) |
 | `sync` | Download every catalog once and print a summary |
 | `report` | Summarize interruptions and rescues |
+| `probe` | Open every account's copy of random movies and compare them |
 
 `-config` selects the configuration file and `-days` the period covered by `report`. Both go before the command.
+
+### Compare your providers
+
+```sh
+./iptv-steady -titles 10 probe
+```
+
+`probe` picks random movies that more than one of your accounts holds, from the saved catalog, and opens each account's copy, one at a time: how long it takes to answer, how fast it sends compared with what that copy needs (its size over the running time the provider gives), its picture size, and whether two accounts hold the very same file. It ends with how often choosing another copy would have helped. Each copy is read for `-reading` (6 seconds) and at most 16 MiB; `-seed` repeats a run on the same movies.
+
+Run it on the server, where the proxy runs: some providers lock an account to the address that uses it. An account whose provider reports every connection in use is skipped, so viewers keep theirs.
 
 ## Run it on a server
 

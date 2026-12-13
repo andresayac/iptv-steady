@@ -64,7 +64,12 @@ func (m *Manager) Find(kind xtream.Kind, id int64) *Title {
 }
 
 // Restore rebuilds the catalog from disk so a restart serves immediately.
-func (m *Manager) Restore() bool {
+func (m *Manager) Restore() bool { return m.restore(true) }
+
+// Peek rebuilds the catalog from disk and never writes, so a command can run beside the proxy that owns the IDs.
+func (m *Manager) Peek() bool { return m.restore(false) }
+
+func (m *Manager) restore(save bool) bool {
 	var sources []Source
 	for _, account := range m.pool.All() {
 		if data, err := m.readRaw(account.Name); err == nil {
@@ -73,6 +78,10 @@ func (m *Manager) Restore() bool {
 	}
 	if len(sources) == 0 {
 		return false
+	}
+	if !save {
+		m.current.Store(m.builder.Build(sources))
+		return true
 	}
 	m.publish(sources)
 	return true

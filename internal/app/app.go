@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/events"
 	"iptv-steady/internal/httpapi"
+	"iptv-steady/internal/probe"
 	"iptv-steady/internal/ranking"
 	"iptv-steady/internal/relay"
 	"iptv-steady/internal/xtream"
@@ -106,6 +108,14 @@ func writeCatalogSummary(out io.Writer, current *catalog.Catalog) {
 		}
 	}
 	table.Flush()
+}
+
+// Probe measures every account's copy of random movies from the saved catalog.
+func (a *App) Probe(ctx context.Context, out io.Writer, options probe.Options) error {
+	if !a.catalog.Peek() {
+		return errors.New("no saved catalog: run sync first")
+	}
+	return probe.Run(ctx, a.pool, a.catalog.Current(), out, options)
 }
 
 // Report prints playback events from the last days, then how the accounts rank now.

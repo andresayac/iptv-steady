@@ -10,29 +10,6 @@ import (
 	"iptv-steady/internal/testkit"
 )
 
-func TestLengthIsReadAsPanelsWriteIt(t *testing.T) {
-	cases := map[string]struct {
-		info map[string]any
-		want time.Duration
-	}{
-		"seconds as a number": {map[string]any{"duration_secs": float64(5400)}, 90 * time.Minute},
-		"seconds as text":     {map[string]any{"duration_secs": "2700"}, 45 * time.Minute},
-		"clock":               {map[string]any{"duration": "01:52:10"}, time.Hour + 52*time.Minute + 10*time.Second},
-		"seconds win":         {map[string]any{"duration_secs": "60", "duration": "02:00:00"}, time.Minute},
-		"zero seconds":        {map[string]any{"duration_secs": "0", "duration": "00:42:00"}, 42 * time.Minute},
-		"nothing":             {map[string]any{}, 0},
-		"no info":             {nil, 0},
-		"not a clock":         {map[string]any{"duration": "112 min"}, 0},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			if got := lengthOf(c.info); got != c.want {
-				t.Fatalf("length = %s; want %s", got, c.want)
-			}
-		})
-	}
-}
-
 func newTestDetails(t *testing.T) *Details {
 	t.Helper()
 	cfg := testkit.Config(t)
