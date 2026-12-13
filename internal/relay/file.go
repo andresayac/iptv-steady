@@ -143,6 +143,7 @@ func (s *fileSession) adopt(up *upstream) {
 	s.source, s.contentType = up.source, up.contentType
 	s.position, s.end, s.total = up.start, up.end, up.total
 	s.firstByte = up.start
+	s.gauge.bitrate = filmBitrate(s.total, s.media.Length)
 	s.serving.Store(&up.source)
 	if s.want.end >= 0 && (s.end < 0 || s.want.end < s.end) {
 		s.end = s.want.end
@@ -245,26 +246,26 @@ func (s *fileSession) finished() bool {
 // slowDetector only counts time spent waiting on the provider, so a paused viewer never looks like a slow provider.
 type slowDetector struct {
 	window   time.Duration
-	minRate  float64
 	waited   time.Duration
 	received int64
 }
 
-func (d *slowDetector) add(received int, took time.Duration) bool {
+// add returns the provider's speed in bytes per second each time a window of waiting on it is complete.
+func (d *slowDetector) add(received int, took time.Duration) (float64, bool) {
 	d.waited += took
 	d.received += int64(received)
 	if d.waited < d.window {
-		return false
+		return 0, false
 	}
-	slow := float64(d.received)/d.waited.Seconds() < d.minRate
+	rate := float64(d.received) / d.waited.Seconds()
 	d.waited, d.received = 0, 0
-	return slow
+	return rate, true
 }
 
 func (s *fileSession) transfer(ctx context.Context, up *upstream) error {
 	cfg := s.engine.file
 	buffer := make([]byte, cfg.ChunkSize)
-	detector := slowDetector{window: cfg.SlowWindow, minRate: float64(cfg.SlowMinRate)}
+	detector := slowDetector{window: cfg.SlowWindow}
 	s.gauge.restart(time.Now(), s.queue.buffered())
 	for !s.finished() {
 		switch s.queue.waitRoom(ctx, cfg.ParkAfter) {
@@ -286,13 +287,33 @@ func (s *fileSession) transfer(ctx context.Context, up *upstream) error {
 			return nil
 		case err != nil:
 			return classifyRead(err)
-		case timeout <= cfg.StallTimeout && detector.add(n, time.Since(began)):
-			return errSlow
-		case s.fellBehind(n):
+		}
+		if timeout <= cfg.StallTimeout {
+			if rate, measured := detector.add(n, time.Since(began)); measured {
+				if rate < float64(cfg.SlowMinRate) {
+					return errSlow
+				}
+				if err := s.shortOfFilm(rate); err != nil {
+					return err
+				}
+			}
+		}
+		if s.fellBehind(n) {
 			return errBehind
 		}
 	}
 	return nil
+}
+
+// shortOfFilm reports a provider whose speed, while the proxy waits on it, stays under min_supply of the film's bitrate
+// with fewer than reserve.low seconds buffered. Like falling behind, it acts at most once per replace_cooldown.
+func (s *fileSession) shortOfFilm(rate float64) error {
+	reserve, need := s.engine.file.Reserve, s.gauge.bitrate
+	if need <= 0 || rate >= reserve.MinSupply*need || s.gauge.seconds(s.queue.buffered()) >= reserve.Low.Seconds() || time.Since(s.replacedAt) < reserve.ReplaceCooldown {
+		return nil
+	}
+	s.replacedAt = time.Now()
+	return fmt.Errorf("%w: it sends %d KB/s and the film needs %d KB/s", errSlow, int(rate/1000), int(need/1000))
 }
 
 // fellBehind allows replacing a connection that cannot keep up with the viewer, at most once per cooldown so a slow provider is not hammered.
@@ -362,7 +383,7 @@ func (s *fileSession) recover(ctx context.Context, cause error) (*upstream, erro
 	deadline := s.episodeStart.Add(cfg.RecoveryBudget)
 	var last error = errNoSources
 	for time.Now().Before(deadline) {
-		source, found := s.nextRecoverySource()
+		source, found := s.nextRecoverySource(errors.Is(cause, errSlow))
 		if !found {
 			break
 		}
@@ -391,19 +412,25 @@ func (s *fileSession) recover(ctx context.Context, cause error) (*upstream, erro
 	return nil, fmt.Errorf("gave up after %s: %w", time.Since(began).Round(time.Millisecond), last)
 }
 
-func (s *fileSession) recoveryOrder() []Source {
-	order := slices.Repeat([]Source{s.source}, s.engine.file.RetriesPerCopy)
+// recoveryOrder retries the same copy first, except after slowness: a provider too slow for the film rarely gets faster
+// on reconnecting, so identical copies on other accounts are tried before it.
+func (s *fileSession) recoveryOrder(slow bool) []Source {
+	same := slices.Repeat([]Source{s.source}, s.engine.file.RetriesPerCopy)
+	var others []Source
 	for _, source := range s.engine.ordered(s.media, nil) {
 		if source != s.source && !s.notIdentical[source] && !s.engine.holdsOtherFile(s.media.Kind, source, s.total) {
-			order = append(order, source)
+			others = append(others, source)
 		}
 	}
-	return order
+	if slow {
+		return append(others, same...)
+	}
+	return append(same, others...)
 }
 
 // nextRecoverySource advances across recoveries of one episode, so a copy that keeps failing right after reconnecting is left behind.
-func (s *fileSession) nextRecoverySource() (Source, bool) {
-	order := s.recoveryOrder()
+func (s *fileSession) nextRecoverySource(slow bool) (Source, bool) {
+	order := s.recoveryOrder(slow)
 	if len(order) == 0 {
 		return Source{}, false
 	}

@@ -27,6 +27,8 @@ type Media struct {
 	TitleID int64
 	Title   string
 	Sources []Source
+	// Length is the running time the provider gives, zero when unknown.
+	Length time.Duration
 }
 
 type Viewer struct {

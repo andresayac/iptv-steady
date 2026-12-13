@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"iptv-steady/internal/accounts"
 	"iptv-steady/internal/catalog"
@@ -497,5 +498,30 @@ func TestLiveChannelsPlayThroughTheAPI(t *testing.T) {
 	defer response.Body.Close()
 	if _, err := io.ReadFull(response.Body, make([]byte, 20_000)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMovieTooSlowForItsBitrateMovesToAnIdenticalCopy(t *testing.T) {
+	content := testkit.Content(8 << 20)
+	first, path := libraryPanel(t, "10", content)
+	first.Inject(path, testkit.Fault{Kind: testkit.Crawl, At: 1 << 20})
+	second, _ := libraryPanel(t, "20", content)
+	for _, panel := range []*testkit.Panel{first, second} {
+		panel.SetList("get_vod_info", `{"info":{"plot":"a plot","duration":"00:01:00"},"movie_data":{}}`)
+	}
+	cfg := testkit.Config(t, first, second)
+	cfg.File.Reserve.Low, cfg.File.Reserve.Full = time.Hour, 2*time.Hour
+	s := standFor(t, cfg)
+	s.sync()
+	movie := s.rows("get_vod_streams")[0]
+	s.get(s.api("get_vod_info", "vod_id", id(movie["stream_id"])))
+
+	status, _, body := s.get(s.streamURL("movie", id(movie["stream_id"]), "mp4"))
+
+	if status != http.StatusOK || !bytes.Equal(body, content) {
+		t.Fatalf("status %d, %d bytes", status, len(body))
+	}
+	if !s.recorder.has(events.Slow) || !s.recorder.has(events.SwitchedCopy) {
+		t.Fatal("a provider sending less than the film needs kept the viewer")
 	}
 }

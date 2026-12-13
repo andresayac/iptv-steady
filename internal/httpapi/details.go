@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"iptv-steady/internal/accounts"
 	"iptv-steady/internal/catalog"
@@ -23,6 +24,7 @@ import (
 type seriesEntry struct {
 	body     []byte
 	episodes map[int64][]relay.Source
+	lengths  map[int64]time.Duration
 }
 
 // Details serves title information on demand and merges the seasons each account holds.
@@ -32,6 +34,7 @@ type Details struct {
 	pool    *accounts.Pool
 	movies  *ttlcache.Cache[[]byte]
 	shows   *ttlcache.Cache[*seriesEntry]
+	warming sync.Map
 }
 
 func newDetails(cfg config.Details, manager *catalog.Manager, pool *accounts.Pool) *Details {
@@ -105,6 +108,53 @@ func (d *Details) movie(ctx context.Context, title *catalog.Title) []byte {
 	})
 	d.movies.Set(key, body, d.cfg.VODTTL)
 	return body
+}
+
+// movieLength is the running time in the details already fetched. When they are not, they are fetched in the background,
+// so that the requests a player makes after its first one know it.
+func (d *Details) movieLength(title *catalog.Title) time.Duration {
+	body, found := d.movies.Get(cacheKey(title.ID))
+	if !found {
+		d.warm(title)
+		return 0
+	}
+	var parsed struct {
+		Info map[string]any `json:"info"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return 0
+	}
+	return lengthOf(parsed.Info)
+}
+
+func (d *Details) warm(title *catalog.Title) {
+	if _, busy := d.warming.LoadOrStore(title.ID, true); busy {
+		return
+	}
+	go func() {
+		defer d.warming.Delete(title.ID)
+		d.movie(context.Background(), title)
+	}()
+}
+
+// lengthOf reads the running time panels give in a title's info: duration_secs, or duration as HH:MM:SS.
+func lengthOf(info map[string]any) time.Duration {
+	if seconds := number(info["duration_secs"]); seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	parts := strings.Split(text(info["duration"]), ":")
+	if len(parts) != 3 {
+		return 0
+	}
+	var total time.Duration
+	for i, unit := range []time.Duration{time.Hour, time.Minute, time.Second} {
+		value, err := strconv.Atoi(strings.TrimSpace(parts[i]))
+		if err != nil || value < 0 {
+			return 0
+		}
+		total += time.Duration(value) * unit
+	}
+	return total
 }
 
 // fetchMovieInfo prefers a copy that has a synopsis and keeps the first answer as a last resort.
@@ -257,7 +307,7 @@ func collectSeasons(value any, into map[int]map[string]any) {
 }
 
 func (d *Details) assemble(title *catalog.Title, slots map[[2]int]*episodeSlot, info map[string]any, seasonInfo map[int]map[string]any) (*seriesEntry, error) {
-	entry := &seriesEntry{episodes: map[int64][]relay.Source{}}
+	entry := &seriesEntry{episodes: map[int64][]relay.Source{}, lengths: map[int64]time.Duration{}}
 	bySeason := map[int][]*episodeSlot{}
 	for _, slot := range slots {
 		bySeason[slot.season] = append(bySeason[slot.season], slot)
@@ -271,6 +321,9 @@ func (d *Details) assemble(title *catalog.Title, slots map[[2]int]*episodeSlot, 
 		for _, slot := range list {
 			id := d.catalog.IDs().AssignEpisode(title.ID, slot.season, slot.number)
 			entry.episodes[id] = slot.sources
+			if info, ok := slot.data["info"].(map[string]any); ok {
+				entry.lengths[id] = lengthOf(info)
+			}
 			slot.data["id"] = strconv.FormatInt(id, 10)
 			slot.data["season"] = slot.season
 			slot.data["episode_num"] = slot.number
@@ -308,5 +361,5 @@ func (d *Details) episodeMedia(ctx context.Context, episode int64) (relay.Media,
 	if err != nil || len(entry.episodes[episode]) == 0 {
 		return relay.Media{}, false
 	}
-	return relay.Media{Kind: xtream.Series, TitleID: episode, Title: title.Name, Sources: entry.episodes[episode]}, true
+	return relay.Media{Kind: xtream.Series, TitleID: episode, Title: title.Name, Sources: entry.episodes[episode], Length: entry.lengths[episode]}, true
 }

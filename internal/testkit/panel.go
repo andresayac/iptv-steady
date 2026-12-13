@@ -273,10 +273,10 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"user_info":{"auth":1,"status":"Active","exp_date":"1900000000","active_cons":"0","max_connections":"3"}}`)
 	case action == "get_series_info":
 		fmt.Fprint(w, series)
-	case action == "get_vod_info":
-		fmt.Fprint(w, `{"info":{"plot":"a plot"},"movie_data":{}}`)
 	case listed:
 		fmt.Fprint(w, list)
+	case action == "get_vod_info":
+		fmt.Fprint(w, `{"info":{"plot":"a plot"},"movie_data":{}}`)
 	default:
 		fmt.Fprint(w, `[]`)
 	}

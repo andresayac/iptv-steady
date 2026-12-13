@@ -81,7 +81,11 @@ func (s *Server) media(ctx context.Context, kind xtream.Kind, id int64) (relay.M
 	if title == nil {
 		return relay.Media{}, false
 	}
-	return mediaOf(kind, title), true
+	media := mediaOf(kind, title)
+	if kind == xtream.VOD {
+		media.Length = s.details.movieLength(title)
+	}
+	return media, true
 }
 
 func mediaOf(kind xtream.Kind, title *catalog.Title) relay.Media {

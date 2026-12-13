@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -90,5 +91,43 @@ func TestPaceIsKeptAcrossReconnections(t *testing.T) {
 	gauge.restart(now.Add(13*time.Second), 8*megabyte)
 	if got := gauge.seconds(7_500_000); got != 10 {
 		t.Fatalf("seconds = %v; want 10", got)
+	}
+}
+
+func TestFilmBitrateReadsTheReserve(t *testing.T) {
+	gauge := newGauge()
+	gauge.bitrate = 500_000
+	if got := gauge.seconds(10 * megabyte); got != 20 {
+		t.Fatalf("seconds = %v; want 20 at the film's bitrate, before the viewer's pace is known", got)
+	}
+	// A viewer that drained the reserve receives only what the provider sends: its pace says nothing of the film.
+	gauge.pace, gauge.measured = 200_000, true
+	if got := gauge.seconds(10 * megabyte); got != 20 {
+		t.Fatalf("seconds = %v; the film's bitrate should win over a starved viewer's pace", got)
+	}
+	gauge.pace = 0
+	if got := gauge.seconds(10 * megabyte); !math.IsInf(got, 1) {
+		t.Fatalf("seconds = %v; a viewer consuming nothing has an endless reserve", got)
+	}
+}
+
+func TestFilmBitrateNeedsATrustworthyLength(t *testing.T) {
+	cases := map[string]struct {
+		total  int64
+		length time.Duration
+		want   float64
+	}{
+		"a two-hour film of 4.5 GB": {4_500_000_000, 2 * time.Hour, 625_000},
+		"length unknown":            {4_500_000_000, 0, 0},
+		"size unknown":              {-1, 2 * time.Hour, 0},
+		"placeholder length":        {4_500_000_000, 30 * time.Second, 0},
+		"impossible bitrate":        {4_500_000_000, 2 * time.Minute, 0},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := filmBitrate(c.total, c.length); got != c.want {
+				t.Fatalf("bitrate = %v; want %v", got, c.want)
+			}
+		})
 	}
 }

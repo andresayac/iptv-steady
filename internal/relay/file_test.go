@@ -741,3 +741,55 @@ func TestEventsNeverContainCredentials(t *testing.T) {
 		}
 	}
 }
+
+// filmSize and filmLength make a film that needs 140 KB/s: more than a crawling provider sends once 0.8 of it is asked.
+const (
+	filmSize   = 8 << 20
+	filmLength = time.Minute
+)
+
+func withLength(media relay.Media, length time.Duration) relay.Media {
+	media.Length = length
+	return media
+}
+
+// watchingTheReserve judges every provider whatever the reserve holds, as with a viewer near its end.
+func watchingTheReserve(cfg *config.Config) {
+	cfg.File.Reserve.Low, cfg.File.Reserve.Full = time.Hour, 2*time.Hour
+}
+
+func TestProviderSlowerThanTheFilmMovesToAnIdenticalCopy(t *testing.T) {
+	first, second := testkit.NewPanel(t), testkit.NewPanel(t)
+	content := testkit.Content(filmSize)
+	firstPath := first.AddMovie("10", "mp4", content)
+	first.Inject(firstPath, testkit.Fault{Kind: testkit.Crawl, At: 1 << 20})
+	second.AddMovie("20", "mp4", content)
+	s := newStand(t, watchingTheReserve, withLength(movie(source(0, "10", "mp4"), source(1, "20", "mp4")), filmLength), first, second)
+
+	requireIntact(t, s.fetch(http.MethodGet, ""), content)
+
+	requireKinds(t, s.recorder, events.Slow, events.SwitchedCopy)
+	found := slices.ContainsFunc(s.recorder.all(), func(event events.Event) bool {
+		return event.Kind == events.Slow && event.Account == testkit.AccountName(0) && strings.Contains(event.Detail, "the film needs 139 KB/s")
+	})
+	if !found {
+		t.Fatalf("events = %+v; missing the slow event measured against the film", s.recorder.all())
+	}
+	if requests := len(first.Requests(firstPath)); requests != 1 {
+		t.Fatalf("the slow copy was reopened %d times before the identical one was tried", requests-1)
+	}
+}
+
+func TestProviderFastEnoughForTheFilmIsKept(t *testing.T) {
+	panel := testkit.NewPanel(t)
+	content := testkit.Content(filmSize)
+	path := panel.AddMovie("10", "mp4", content)
+	panel.Inject(path, testkit.Fault{Kind: testkit.Crawl, At: filmSize - 120<<10})
+	s := newStand(t, watchingTheReserve, withLength(movie(source(0, "10", "mp4")), 10*time.Minute), panel)
+
+	requireIntact(t, s.fetch(http.MethodGet, ""), content)
+
+	if slices.Contains(s.recorder.kinds(), events.Slow) || len(panel.Requests(path)) != 1 {
+		t.Fatalf("events = %v; a provider sending more than the film needs was replaced", s.recorder.kinds())
+	}
+}

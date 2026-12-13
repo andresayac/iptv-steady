@@ -45,7 +45,9 @@ IPTV Steady does that reload for you, in seconds, from the exact byte the player
 When a provider misbehaves during a movie:
 
 1. The server has already downloaded ahead of the player, up to `file.read_ahead` per stream.
-2. If the provider sends nothing for `file.stall_timeout`, crawls below `file.slow_min_rate`, or falls behind the player with little video left, the connection is dropped and reopened at the exact next byte. The player keeps consuming the buffer. How long silence is tolerated follows the buffer: less when it is almost empty, more when it is full.
+2. If the provider sends nothing for `file.stall_timeout`, crawls below `file.slow_min_rate`, or with little video left sends less than the film needs, the connection is dropped and reopened at the exact next byte. The player keeps consuming the buffer. How long silence is tolerated follows the buffer: less when it is almost empty, more when it is full.
+
+   What the film needs is its size over the running time the provider gives in its details, so a provider sending half of it is caught even once the buffer is empty and the player can only take what arrives. Without a running time, the proxy compares with what the player consumes. After slowness, a copy that is the same file on another account is tried before reconnecting to the slow one.
 3. If that account keeps failing, playback continues on another account whose file has the same size and matches the last bytes delivered.
 4. Without an identical copy, the proxy keeps trying for `file.recovery_budget` and then closes the stream, so the player shows an error instead of hanging forever.
 
