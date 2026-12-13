@@ -25,20 +25,25 @@ type Options struct {
 	Titles int
 	// Seed picks the titles; zero picks a new one.
 	Seed uint64
-	// Reading is how long each copy is read once it answers.
+	// Reading is how long each copy is read once it answers. Its first quarter is reported apart, to show whether a
+	// provider speeds up once it is sending.
 	Reading time.Duration
 }
 
 const (
 	answerTimeout = 10 * time.Second
 	infoTimeout   = 10 * time.Second
-	// maxRead keeps a fast copy from downloading more than its speed needs to show.
-	maxRead = 16 << 20
+	// maxRead keeps a fast copy from downloading more than its speed needs to show: 20 s at about 25 Mbit/s.
+	maxRead = 64 << 20
 	// sampleBytes are compared at both ends of a file to tell whether two copies are the same file.
 	sampleBytes = 64 << 10
 	// smooth is the speed, over the copy's own bitrate, that leaves room for the bitrate's peaks.
 	smooth    = 1.5
 	minLength = time.Minute
+	// tooSmall is a bitrate below any film, in bytes per second: a copy under it is a trailer or a broken file.
+	tooSmall = 300_000 / 8
+	// minLater is the least reading after the start that gives the rest of the reading a speed of its own.
+	minLater = time.Second
 )
 
 var contentRange = regexp.MustCompile(`^bytes \d+-\d+/(\d+)$`)
@@ -48,11 +53,17 @@ type result struct {
 	account string
 	quality int
 	length  time.Duration
-	width   int
-	height  int
-	size    int64
-	answer  time.Duration
+	// borrowed is set when the running time came from another account's copy, its own provider having none.
+	borrowed bool
+	width    int
+	height   int
+	size     int64
+	server   string
+	answer   time.Duration
+	// speed is over the whole reading; start and later split it at the end of its first quarter.
 	speed   float64
+	start   float64
+	later   float64
 	head    [sha256.Size]byte
 	headed  bool
 	tail    [sha256.Size]byte
@@ -75,7 +86,13 @@ func (r *result) ratio() float64 {
 	return 0
 }
 
-func (r *result) smooth() bool { return r.failure == "" && r.ratio() >= smooth }
+// small is a copy far too small for its running time to be the film.
+func (r *result) small() bool {
+	bitrate := r.bitrate()
+	return bitrate > 0 && bitrate < tooSmall
+}
+
+func (r *result) smooth() bool { return r.failure == "" && !r.small() && r.ratio() >= smooth }
 
 func sameFile(a, b *result) bool {
 	return a.failure == "" && b.failure == "" && a.size > 0 && a.size == b.size && a.headed && b.headed && a.head == b.head && a.tailed && b.tailed && a.tail == b.tail
@@ -84,10 +101,15 @@ func sameFile(a, b *result) bool {
 type prober struct {
 	pool    *accounts.Pool
 	reading time.Duration
+	// window is the start of the reading, whose speed is reported apart.
+	window time.Duration
 }
 
 // Run probes random titles that more than one account holds, one copy at a time, and writes what each copy showed.
 func Run(ctx context.Context, pool *accounts.Pool, current *catalog.Catalog, out io.Writer, options Options) error {
+	if options.Reading <= 0 {
+		return errors.New("the reading time must be positive")
+	}
 	if options.Seed == 0 {
 		options.Seed = rand.Uint64()
 	}
@@ -96,7 +118,7 @@ func Run(ctx context.Context, pool *accounts.Pool, current *catalog.Catalog, out
 		return errors.New("no movie is held by more than one account")
 	}
 	fmt.Fprintf(out, "Probing %d movies held by more than one account, one copy at a time. Seed %d: run again with -seed %d for the same movies.\n", len(titles), options.Seed, options.Seed)
-	p := &prober{pool: pool, reading: options.Reading}
+	p := &prober{pool: pool, reading: options.Reading, window: options.Reading / 4}
 	var probed []titleResult
 	for at, title := range titles {
 		results := p.title(ctx, title)
@@ -104,11 +126,11 @@ func Run(ctx context.Context, pool *accounts.Pool, current *catalog.Catalog, out
 			break
 		}
 		probed = append(probed, titleResult{title, results})
-		if err := writeTitle(out, at+1, len(titles), title, results); err != nil {
+		if err := writeTitle(out, at+1, len(titles), title, results, p.window); err != nil {
 			return err
 		}
 	}
-	return writeSummary(out, probed, pool)
+	return writeSummary(out, probed, pool, p.window)
 }
 
 type titleResult struct {
@@ -150,7 +172,34 @@ func (p *prober) title(ctx context.Context, title *catalog.Title) []*result {
 		}
 		results = append(results, p.copy(ctx, p.pool.Get(version.Account), version))
 	}
+	borrowLengths(results)
 	return results
+}
+
+// borrowLengths gives a copy whose provider has no running time the one of another copy of the same movie: of the same
+// file first, whose running time is exact, then of any.
+func borrowLengths(results []*result) {
+	for _, r := range results {
+		if r.failure != "" || r.length >= minLength {
+			continue
+		}
+		var lender *result
+		for _, other := range results {
+			if other == r || other.borrowed || other.length < minLength {
+				continue
+			}
+			if sameFile(r, other) {
+				lender = other
+				break
+			}
+			if lender == nil {
+				lender = other
+			}
+		}
+		if lender != nil {
+			r.length, r.borrowed = lender.length, true
+		}
+	}
 }
 
 func (p *prober) copy(ctx context.Context, account *accounts.Account, version catalog.Copy) *result {
@@ -235,21 +284,20 @@ func (p *prober) stream(ctx context.Context, account *accounts.Account, version 
 		return err
 	}
 	defer response.Body.Close()
-	r.size = totalSize(response)
+	r.size, r.server = totalSize(response), servedBy(response)
 	head := sha256.New()
 	buffer := make([]byte, 64<<10)
-	var read, afterFirst int64
-	var firstAt time.Time
-	for read < maxRead && (firstAt.IsZero() || time.Since(firstAt) < p.reading || read < sampleBytes) {
+	var read int64
+	meter := pace{window: p.window}
+	for read < maxRead && (meter.first.IsZero() || time.Since(meter.first) < p.reading || read < sampleBytes) {
 		n, err := response.Body.Read(buffer)
 		if n > 0 {
-			if firstAt.IsZero() {
+			if meter.first.IsZero() {
 				unanswered.Stop()
-				firstAt, r.answer = time.Now(), time.Since(began)
+				r.answer = time.Since(began)
 				time.AfterFunc(p.reading+answerTimeout, cancel)
-			} else {
-				afterFirst += int64(n)
 			}
+			meter.add(n, time.Now())
 			if read < sampleBytes {
 				head.Write(buffer[:min(int64(n), sampleBytes-read)])
 			}
@@ -259,17 +307,65 @@ func (p *prober) stream(ctx context.Context, account *accounts.Account, version 
 			break
 		}
 	}
-	if firstAt.IsZero() {
+	if meter.first.IsZero() {
 		return fmt.Errorf("no data in %s", answerTimeout)
 	}
 	if read >= sampleBytes || read == r.size {
 		copy(r.head[:], head.Sum(nil))
 		r.headed = true
 	}
-	if elapsed := time.Since(firstAt); elapsed > 0 && afterFirst > 0 {
-		r.speed = float64(afterFirst) / elapsed.Seconds()
-	}
+	r.speed, r.start, r.later = meter.speeds(time.Now())
 	return nil
+}
+
+// pace measures what a copy sent after its first bytes, which only say when it answered. It splits the reading at the
+// end of its window, to show whether a provider speeds up once it is sending.
+type pace struct {
+	window time.Duration
+	first  time.Time
+	early  int64
+	total  int64
+}
+
+func (p *pace) add(n int, at time.Time) {
+	if p.first.IsZero() {
+		p.first = at
+		return
+	}
+	p.total += int64(n)
+	if at.Sub(p.first) <= p.window {
+		p.early += int64(n)
+	}
+}
+
+// speeds returns the speed over the whole reading, over its window, and after it. The speed after the window is zero
+// when too little of the reading came after it.
+func (p *pace) speeds(end time.Time) (whole, start, later float64) {
+	elapsed := end.Sub(p.first)
+	if elapsed <= 0 || p.total == 0 {
+		return 0, 0, 0
+	}
+	whole = float64(p.total) / elapsed.Seconds()
+	if p.window > 0 {
+		start = float64(p.early) / min(elapsed, p.window).Seconds()
+	}
+	if rest := elapsed - p.window; rest >= minLater {
+		later = float64(p.total-p.early) / rest.Seconds()
+	}
+	return whole, start, later
+}
+
+// servedBy names the server that sent the film: "panel" when it was the provider's own address, the host the provider
+// redirected to otherwise.
+func servedBy(response *http.Response) string {
+	asked := response.Request
+	for asked.Response != nil && asked.Response.Request != nil {
+		asked = asked.Response.Request
+	}
+	if asked.URL.Host == response.Request.URL.Host {
+		return "panel"
+	}
+	return response.Request.URL.Host
 }
 
 func (p *prober) sampleTail(ctx context.Context, account *accounts.Account, version catalog.Copy, r *result) error {

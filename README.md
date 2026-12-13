@@ -164,7 +164,13 @@ The report ends with the ranking the server uses right now: for movies and for c
 ./iptv-steady -titles 10 probe
 ```
 
-`probe` picks random movies that more than one of your accounts holds, from the saved catalog, and opens each account's copy, one at a time: how long it takes to answer, how fast it sends compared with what that copy needs (its size over the running time the provider gives), its picture size, and whether two accounts hold the very same file. It ends with how often choosing another copy would have helped. Each copy is read for `-reading` (6 seconds) and at most 16 MiB; `-seed` repeats a run on the same movies.
+`probe` picks random movies that more than one of your accounts holds, from the saved catalog, and opens each account's copy, one at a time. For each copy it shows:
+
+- how long the provider takes to answer, and which server sent the film: `panel`, or the host the provider redirected to
+- how fast the film arrives in the first quarter of the reading, after it, and overall, against what the copy needs: its size over its running time. When a provider gives no running time, another account's copy lends its own, marked with `*`
+- its picture size, whether two accounts hold the very same file, and whether the copy is too small to be the film, like a trailer
+
+It ends with how often choosing another copy would have helped. Each copy is read for `-reading` (20 seconds) and at most 64 MiB, so ten movies take about ten minutes; `-seed` repeats a run on the same movies.
 
 Run it on the server, where the proxy runs: some providers lock an account to the address that uses it. An account whose provider reports every connection in use is skipped, so viewers keep theirs.
 

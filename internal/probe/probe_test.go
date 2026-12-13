@@ -69,6 +69,9 @@ func TestProbeComparesEveryAccountsCopy(t *testing.T) {
 	if third := row(t, out, 2); strings.Contains(third, "same file") || !strings.Contains(third, "1920x1080") {
 		t.Fatalf("a different file was taken for the same one:\n%s", out)
 	}
+	if !strings.Contains(row(t, out, 1), " panel ") {
+		t.Fatalf("a film sent by the provider's own address should say so:\n%s", out)
+	}
 	for _, want := range []string{"Seed 1", "the same file on more than one account: 1", "first copy failed or too slow, while another plays smoothly: 1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output lacks %q:\n%s", want, out)
@@ -79,6 +82,53 @@ func TestProbeComparesEveryAccountsCopy(t *testing.T) {
 	}
 	if requests := len(fast.Requests(fastPath)); requests != 2 {
 		t.Fatalf("the fast copy was asked %d times; want its start and its end", requests)
+	}
+}
+
+func TestProbeBorrowsARunningTimeItsProviderLacks(t *testing.T) {
+	film := testkit.Content(filmSize)
+	known, _ := moviePanel(t, film)
+	silent, _ := moviePanel(t, film)
+	silent.SetList("get_vod_info", `{"info":{"plot":"A house flies."}}`)
+
+	out := probeAll(t, known, silent)
+
+	borrowed := row(t, out, 1)
+	if !strings.Contains(borrowed, " 1m* ") || strings.Contains(borrowed, "no running time") || !strings.Contains(out, "1 of 1") {
+		t.Fatalf("the copy without a running time should be judged with the other copy's:\n%s", out)
+	}
+	if strings.Contains(row(t, out, 0), "*") {
+		t.Fatalf("a running time the provider gave is marked as borrowed:\n%s", out)
+	}
+}
+
+func TestProbeBorrowsTheRunningTimeOfTheSameFileFirst(t *testing.T) {
+	film := testkit.Content(filmSize)
+	longer, _ := moviePanel(t, bytes.Repeat([]byte{7}, filmSize))
+	longer.SetList("get_vod_info", `{"info":{"duration":"02:00:00"}}`)
+	twin, _ := moviePanel(t, film)
+	silent, _ := moviePanel(t, film)
+	silent.SetList("get_vod_info", `{"info":{}}`)
+
+	out := probeAll(t, longer, twin, silent)
+
+	if !strings.Contains(row(t, out, 2), " 1m* ") {
+		t.Fatalf("the running time should come from the same file, not from another cut:\n%s", out)
+	}
+}
+
+func TestProbeFlagsACopyTooSmallToBeTheFilm(t *testing.T) {
+	trailer, _ := moviePanel(t, testkit.Content(1<<20))
+	trailer.SetList("get_vod_info", `{"info":{"duration":"01:47:00"}}`)
+	film, _ := moviePanel(t, testkit.Content(filmSize))
+
+	out := probeAll(t, trailer, film)
+
+	if first := row(t, out, 0); !strings.Contains(first, "too small to be the film") || strings.Contains(first, "x ") || strings.Contains(row(t, out, 1), "too small") {
+		t.Fatalf("only the trailer is too small to be the film:\n%s", out)
+	}
+	if !strings.Contains(out, "first copy failed or too slow, while another plays smoothly: 1") {
+		t.Fatalf("a trailer chosen first should count as a failed first choice:\n%s", out)
 	}
 }
 

@@ -18,7 +18,7 @@ import (
 
 const usage = `iptv-steady serves several Xtream accounts as one stable service.
 
-Usage: iptv-steady [-config config.yaml] [-days 7] [-titles 10 -reading 6s -seed N] <command>
+Usage: iptv-steady [-config config.yaml] [-days 7] [-titles 10 -reading 20s -seed N] <command>
 
   serve    Start the proxy (default)
   sync     Download every catalog once and print a summary
@@ -37,7 +37,7 @@ func run() error {
 	configPath := flag.String("config", "config.yaml", "configuration file")
 	days := flag.Int("days", 7, "days covered by the report")
 	titles := flag.Int("titles", 10, "movies the probe opens")
-	reading := flag.Duration("reading", 6*time.Second, "how long the probe reads each copy")
+	reading := flag.Duration("reading", 20*time.Second, "how long the probe reads each copy")
 	seed := flag.Uint64("seed", 0, "picks the probe's movies; 0 picks new ones")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()

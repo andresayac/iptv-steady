@@ -15,15 +15,16 @@ import (
 // richer is how much more bitrate makes another copy of the same quality worth noting.
 const richer = 1.2
 
-func writeTitle(out io.Writer, at, total int, title *catalog.Title, results []*result) error {
+func writeTitle(out io.Writer, at, total int, title *catalog.Title, results []*result, window time.Duration) error {
 	if _, err := fmt.Fprintf(out, "\n[%d/%d] %s\n", at, total, title.Name); err != nil {
 		return err
 	}
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "  account\tquality\tsize\tlength\tpicture\tbitrate\tanswer\tspeed\tspeed/bitrate\t")
+	fmt.Fprintf(table, "  account\tquality\tsize\tlength\tpicture\tbitrate\tserver\tanswer\tfirst %s\tafter\tspeed\tspeed/bitrate\t\n", window)
 	for at, r := range results {
-		fmt.Fprintf(table, "  %s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.account, r.quality, gigabytes(r.size), length(r.length), picture(r),
-			megabits(r.bitrate()), answer(r), megabits(r.speed), ratio(r), note(r, at, results))
+		fmt.Fprintf(table, "  %s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.account, r.quality, gigabytes(r.size), runningTime(r),
+			picture(r), megabits(r.bitrate()), server(r), answer(r), megabits(r.start), megabits(r.later), megabits(r.speed), ratio(r),
+			note(r, at, results))
 	}
 	return table.Flush()
 }
@@ -38,6 +39,8 @@ func note(r *result, at int, results []*result) string {
 		notes = append(notes, "first by quality and account order")
 	}
 	switch value := r.ratio(); {
+	case r.small():
+		notes = append(notes, "too small to be the film")
 	case value == 0 && r.length < minLength:
 		notes = append(notes, "no running time from the provider")
 	case value > 0 && value < 1:
@@ -57,16 +60,16 @@ func note(r *result, at int, results []*result) string {
 	return strings.Join(notes, "; ")
 }
 
-func writeSummary(out io.Writer, probed []titleResult, pool *accounts.Pool) error {
+func writeSummary(out io.Writer, probed []titleResult, pool *accounts.Pool, window time.Duration) error {
 	if _, err := fmt.Fprintln(out, "\nAccounts"); err != nil {
 		return err
 	}
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "  \tcopies\tfailed\tmedian answer\tmedian speed/bitrate\tplays smoothly\t")
+	fmt.Fprintf(table, "  \tcopies\tfailed\ttoo small\tmedian answer\tmedian first %s\tmedian after\tmedian speed/bitrate\tplays smoothly\t\n", window)
 	for _, account := range pool.All() {
-		var copies, failed, smoothly, judged int
+		var copies, failed, small, smoothly, judged int
 		var answers []time.Duration
-		var ratios []float64
+		var ratios, starts, laters []float64
 		for _, title := range probed {
 			for _, r := range title.results {
 				if r.account != account.Name {
@@ -78,6 +81,11 @@ func writeSummary(out io.Writer, probed []titleResult, pool *accounts.Pool) erro
 					continue
 				}
 				answers = append(answers, r.answer)
+				starts, laters = appendPositive(starts, r.start), appendPositive(laters, r.later)
+				if r.small() {
+					small++
+					continue
+				}
 				if value := r.ratio(); value > 0 {
 					judged++
 					ratios = append(ratios, value)
@@ -90,7 +98,8 @@ func writeSummary(out io.Writer, probed []titleResult, pool *accounts.Pool) erro
 		if copies == 0 {
 			continue
 		}
-		fmt.Fprintf(table, "  %s\t%d\t%d\t%s\t%s\t%d of %d\t\n", account.Name, copies, failed, medianAnswer(answers), medianRatio(ratios), smoothly, judged)
+		fmt.Fprintf(table, "  %s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%d of %d\t\n", account.Name, copies, failed, small, medianAnswer(answers),
+			megabits(median(starts)), megabits(median(laters)), medianRatio(ratios), smoothly, judged)
 	}
 	if err := table.Flush(); err != nil {
 		return err
@@ -104,7 +113,7 @@ func writeSummary(out io.Writer, probed []titleResult, pool *accounts.Pool) erro
 			continue
 		}
 		first := title.results[0]
-		if first.ratio() == 0 && first.failure == "" {
+		if first.ratio() == 0 && first.failure == "" && !first.small() {
 			unknown++
 			continue
 		}
@@ -125,8 +134,25 @@ Movies probed: %d
   first copy plays, and another of the same quality with %.0f%% more bitrate plays too: %d
   first copy not judged, without a running time: %d
 A copy plays smoothly when it sends at least %.1f times its own bitrate, its size over its running time.
-`, len(probed), same, rescued, (richer-1)*100, richerCopy, unknown, smooth)
+Bitrates and speeds are in Mbit/s. "first %s" and "after" split the reading, to show whether a provider speeds up.
+A copy under %.1f Mbit/s is too small to be the film. A * marks a running time taken from another account's copy.
+`, len(probed), same, rescued, (richer-1)*100, richerCopy, unknown, smooth, window, tooSmall*8/1e6)
 	return err
+}
+
+func appendPositive(values []float64, value float64) []float64 {
+	if value > 0 {
+		return append(values, value)
+	}
+	return values
+}
+
+func median(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	slices.Sort(values)
+	return values[len(values)/2]
 }
 
 func hasSameFile(results []*result) bool {
@@ -152,8 +178,7 @@ func medianRatio(values []float64) string {
 	if len(values) == 0 {
 		return "-"
 	}
-	slices.Sort(values)
-	return fmt.Sprintf("%.1fx", values[len(values)/2])
+	return fmt.Sprintf("%.1fx", median(values))
 }
 
 func gigabytes(size int64) string {
@@ -163,15 +188,18 @@ func gigabytes(size int64) string {
 	return fmt.Sprintf("%.2f GB", float64(size)/1e9)
 }
 
-func length(value time.Duration) string {
-	if value <= 0 {
+func runningTime(r *result) string {
+	if r.length <= 0 {
 		return "-"
 	}
-	minutes := int(value.Minutes())
-	if minutes < 60 {
-		return fmt.Sprintf("%dm", minutes)
+	minutes, mark := int(r.length.Minutes()), ""
+	if r.borrowed {
+		mark = "*"
 	}
-	return fmt.Sprintf("%dh%02dm", minutes/60, minutes%60)
+	if minutes < 60 {
+		return fmt.Sprintf("%dm%s", minutes, mark)
+	}
+	return fmt.Sprintf("%dh%02dm%s", minutes/60, minutes%60, mark)
 }
 
 func picture(r *result) string {
@@ -185,7 +213,18 @@ func megabits(bytesPerSecond float64) string {
 	if bytesPerSecond <= 0 {
 		return "-"
 	}
-	return fmt.Sprintf("%.1f Mbit/s", bytesPerSecond*8/1e6)
+	value := bytesPerSecond * 8 / 1e6
+	if value < 1 {
+		return fmt.Sprintf("%.2f", value)
+	}
+	return fmt.Sprintf("%.1f", value)
+}
+
+func server(r *result) string {
+	if r.failure != "" || r.server == "" {
+		return "-"
+	}
+	return r.server
 }
 
 func answer(r *result) string {
@@ -196,7 +235,7 @@ func answer(r *result) string {
 }
 
 func ratio(r *result) string {
-	if value := r.ratio(); value > 0 {
+	if value := r.ratio(); value > 0 && !r.small() {
 		return fmt.Sprintf("%.1fx", value)
 	}
 	return "-"
