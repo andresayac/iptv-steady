@@ -135,6 +135,15 @@ func (c *Client) StreamURL(kind Kind, id, extension string) string {
 	return address
 }
 
+// Host is the name or address of the provider's panel.
+func (c *Client) Host() string {
+	parsed, err := url.Parse(c.credentials.BaseURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
 func (c *Client) GuideURL() string {
 	query := url.Values{"username": {c.credentials.Username}, "password": {c.credentials.Password}}
 	return c.credentials.BaseURL + "/xmltv.php?" + query.Encode()

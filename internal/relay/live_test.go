@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,7 +112,7 @@ func TestLiveRetriesWhenProviderRefusesAtOpen(t *testing.T) {
 	watch(t, s, 50_000)
 }
 
-func TestLiveRedirectsChannelThatAnswersPlaylist(t *testing.T) {
+func TestAChannelThatAnswersAPlaylistIsRelayedAsHLS(t *testing.T) {
 	panel := testkit.NewPanel(t)
 	path := panel.AddChannel("7")
 	panel.Always(path, testkit.Fault{Kind: testkit.Playlist})
@@ -123,9 +124,16 @@ func TestLiveRedirectsChannelThatAnswersPlaylist(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	if location := response.Header.Get("Location"); response.StatusCode != http.StatusFound || location != panel.URL()+path {
-		t.Fatalf("status = %d, location = %q", response.StatusCode, location)
+	if response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "#EXTM3U") {
+		t.Fatalf("status = %d, location = %q, body = %s", response.StatusCode, response.Header.Get("Location"), body)
+	}
+	if strings.Contains(string(body), "low/index") || strings.Contains(string(body), testkit.Password) {
+		t.Fatalf("the playlist names the provider's address: %s", body)
 	}
 	account := s.pool.Get(testkit.AccountName(0))
 	eventually(t, "the provider connection to close", func() bool { return panel.Active() == 0 && account.Open() == 0 })

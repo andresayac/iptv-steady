@@ -51,14 +51,15 @@ type channel struct {
 	tuners  map[*tuner]struct{}
 	backlog [][]byte
 	queued  int
-	// opened closes once the first connection is open, or has failed: then failure or redirect says why.
-	opened   chan struct{}
-	playing  bool
-	failure  error
-	redirect string
-	ended    bool
-	idle     *time.Timer
-	account  string
+	// opened closes once the first connection is open, or has failed: then failure says why, or hls that the provider
+	// answered a playlist.
+	opened  chan struct{}
+	playing bool
+	failure error
+	hls     bool
+	ended   bool
+	idle    *time.Timer
+	account string
 }
 
 // tuner is one viewer's request for a channel.
@@ -93,13 +94,13 @@ func (e *Engine) ServeLive(w http.ResponseWriter, r *http.Request, viewer Viewer
 	case <-c.opened:
 	}
 	c.mu.Lock()
-	playing, redirect, failure := c.playing, c.redirect, c.failure
+	playing, hls, failure := c.playing, c.hls, c.failure
 	c.mu.Unlock()
 	header := w.Header()
 	header.Set("Cache-Control", "no-store")
 	switch {
-	case redirect != "":
-		http.Redirect(w, r, redirect, http.StatusFound)
+	case hls:
+		e.ServeHLS(w, r, viewer, media, c.extension)
 		return
 	case !playing:
 		p.record(events.Event{Kind: events.GaveUp, Detail: failure.Error()})
@@ -244,7 +245,7 @@ func (c *channel) run() {
 	}
 	if up.isPlaylist() {
 		c.mu.Lock()
-		c.redirect = c.engine.streamURL(c.media.Kind, up.source, c.extension)
+		c.hls = true
 		c.mu.Unlock()
 		up.close()
 		c.end(errChannelEnd)
@@ -427,13 +428,4 @@ func (e *Engine) releaseIdle(account string) {
 			return
 		}
 	}
-}
-
-// LiveURL returns the provider address of the best source, for formats that cannot be relayed yet.
-func (e *Engine) LiveURL(media Media, extension string) (string, error) {
-	order := e.ordered(media, nil)
-	if len(order) == 0 {
-		return "", fmt.Errorf("channel %d: %w", media.TitleID, errNoSources)
-	}
-	return e.streamURL(media.Kind, order[0], extension), nil
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -52,9 +53,11 @@ var (
 )
 
 type openRequest struct {
-	kind        xtream.Kind
-	source      Source
-	extension   string
+	kind      xtream.Kind
+	source    Source
+	extension string
+	// address is asked instead of the stream's own when set: a playlist or segment an HLS playlist listed.
+	address     string
 	rangeHeader string
 	offset      int64
 	suffix      bool
@@ -68,9 +71,11 @@ type upstream struct {
 	body        *bufio.Reader
 	closer      io.Closer
 	contentType string
-	start       int64
-	end         int64
-	total       int64
+	// location is where the provider answered from, after its redirects.
+	location *url.URL
+	start    int64
+	end      int64
+	total    int64
 
 	cancel  context.CancelFunc
 	release func()
@@ -197,7 +202,10 @@ func retryAfter(header string, now time.Time) time.Duration {
 }
 
 func (u *upstream) connect(ctx context.Context, pool *accounts.Pool, account *accounts.Account, request openRequest) error {
-	target := account.Client.StreamURL(request.kind, request.source.ID, request.extension)
+	target := request.address
+	if target == "" {
+		target = account.Client.StreamURL(request.kind, request.source.ID, request.extension)
+	}
 	outgoing, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return account.Client.Sanitize(err)
@@ -214,6 +222,7 @@ func (u *upstream) connect(ctx context.Context, pool *accounts.Pool, account *ac
 		return fmt.Errorf("%w: %v", errUnreachable, account.Client.Sanitize(err))
 	}
 	u.closer = response.Body
+	u.location = response.Request.URL
 	if err := u.describe(response, request); err != nil {
 		return err
 	}
@@ -227,6 +236,10 @@ func (u *upstream) connect(ctx context.Context, pool *accounts.Pool, account *ac
 		// An offline channel answers a page; one that answers nothing is most often an account at its limit.
 		u.retryAfter = busyFor
 		return fmt.Errorf("%w: it answered nothing", errBusy)
+	}
+	// Some providers send a channel's playlist as plain text: it is still a playlist, not an error page.
+	if request.kind == xtream.Live && bytes.HasPrefix(head, playlistHeader) {
+		return nil
 	}
 	if isErrorBody(head, u.contentType) {
 		return errDeadLink

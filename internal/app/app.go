@@ -82,6 +82,8 @@ func (a *App) Serve(ctx context.Context) error {
 	err := a.server.Run(ctx)
 	cancel()
 	background.Wait()
+	// Numbers handed out while the last requests finished.
+	a.catalog.SaveIDs()
 	return err
 }
 

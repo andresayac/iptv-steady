@@ -36,6 +36,8 @@ type Media struct {
 type Viewer struct {
 	User   string
 	Player string
+	// Parts is the address under which the viewer asks for what a relayed HLS playlist lists: a sealed name follows it.
+	Parts string
 }
 
 type Recorder interface {
@@ -70,6 +72,8 @@ type Engine struct {
 	// channels holds the channels being relayed, each shared by everyone watching it.
 	channels channels
 	watching watching
+	// sealer hides the provider addresses that relayed HLS playlists list.
+	sealer sealer
 }
 
 // NewEngine takes a nil ranker to keep the catalog's order: quality first, then accounts as configured.
@@ -83,6 +87,7 @@ func NewEngine(file config.File, live config.Live, pool *accounts.Pool, recorder
 		bindings: ttlcache.New[binding](file.CacheEntries),
 		dead:     ttlcache.New[struct{}](file.CacheEntries),
 		sizes:    ttlcache.New[int64](file.CacheEntries),
+		sealer:   newSealer(),
 	}
 }
 

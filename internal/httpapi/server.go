@@ -48,6 +48,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/movie/{user}/{password}/{file}", s.play(xtream.VOD))
 	mux.HandleFunc("/series/{user}/{password}/{file}", s.play(xtream.Series))
 	mux.HandleFunc("/live/{user}/{password}/{file}", s.play(xtream.Live))
+	mux.HandleFunc("/hls/{user}/{password}/{part}", s.playPart)
 	mux.HandleFunc("/{user}/{password}/{file}", s.play(xtream.Live))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	s.registerAdmin(mux)

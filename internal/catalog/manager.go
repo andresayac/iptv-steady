@@ -22,6 +22,10 @@ import (
 // ErrSyncRunning reports that another sync is already in progress.
 var ErrSyncRunning = errors.New("a catalog sync is already running")
 
+// idsSaveSpacing is the least time between two saves of numbers handed out between syncs. The file holds every number
+// ever given, so a player opening one series after another must not rewrite it for each.
+const idsSaveSpacing = 5 * time.Second
+
 // Manager keeps the last good catalog of every account on disk, so a provider failure never empties the published catalog.
 type Manager struct {
 	accounts []config.Account
@@ -146,6 +150,11 @@ func fetchUsable(ctx context.Context, account *accounts.Account) (*xtream.Catalo
 
 func (m *Manager) publish(sources []Source) {
 	m.current.Store(m.builder.Build(sources))
+	m.SaveIDs()
+}
+
+// SaveIDs writes the numbers handed out since the last save, such as those of episodes opened since the last sync.
+func (m *Manager) SaveIDs() {
 	if err := m.ids.Save(); err != nil {
 		slog.Error("saving IDs", "error", err)
 	}
@@ -163,6 +172,16 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			m.syncAndLog(ctx)
+		case <-m.ids.Handed():
+			// Saved at once, so that a crash loses none of the numbers players were given.
+			m.SaveIDs()
+			spacing := time.NewTimer(idsSaveSpacing)
+			select {
+			case <-ctx.Done():
+				spacing.Stop()
+				return
+			case <-spacing.C:
+			}
 		}
 	}
 }

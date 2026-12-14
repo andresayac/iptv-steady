@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"iptv-steady/internal/catalog"
+	"iptv-steady/internal/config"
 	"iptv-steady/internal/relay"
 	"iptv-steady/internal/xtream"
 )
@@ -44,12 +45,12 @@ func (s *Server) play(kind xtream.Kind) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		viewer := relay.Viewer{User: user.Username, Player: r.UserAgent()}
+		viewer := s.viewer(r, user)
 		switch {
 		case kind != xtream.Live:
 			s.engine.ServeFile(w, r, viewer, media)
 		case extension == hlsExtension:
-			s.redirectLive(w, r, media)
+			s.engine.ServeHLS(w, r, viewer, media, hlsExtension)
 		default:
 			s.engine.ServeLive(w, r, viewer, media, liveExtension(extension))
 		}
@@ -63,14 +64,25 @@ func liveExtension(requested string) string {
 	return requested
 }
 
-func (s *Server) redirectLive(w http.ResponseWriter, r *http.Request, media relay.Media) {
-	target, err := s.engine.LiveURL(media, hlsExtension)
-	if err != nil {
-		http.Error(w, "no working source", http.StatusBadGateway)
+// viewer describes who asks. The playlists and segments a relayed HLS playlist lists are asked for under the viewer's
+// own login, as every stream is.
+func (s *Server) viewer(r *http.Request, user *config.User) relay.Viewer {
+	parts := fmt.Sprintf("%s/hls/%s/%s/", s.publicBase(r), url.PathEscape(r.PathValue("user")), url.PathEscape(r.PathValue("password")))
+	return relay.Viewer{User: user.Username, Player: r.UserAgent(), Parts: parts}
+}
+
+// playPart relays a playlist or segment that a relayed HLS playlist listed.
+func (s *Server) playPart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, target, http.StatusFound)
+	user := s.authenticate(r.PathValue("user"), r.PathValue("password"))
+	if user == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	s.engine.ServeHLSPart(w, r, s.viewer(r, user), r.PathValue("part"))
 }
 
 func (s *Server) media(ctx context.Context, kind xtream.Kind, id int64) (relay.Media, bool) {

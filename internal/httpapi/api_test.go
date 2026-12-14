@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -459,6 +460,84 @@ func TestSeriesMergesSeasonsAndEpisodesFailOver(t *testing.T) {
 	}
 }
 
+func TestEpisodeNumbersHandedOutBetweenSyncsSurviveARestart(t *testing.T) {
+	panel := testkit.NewPanel(t)
+	panel.SetList("get_series_categories", `[{"category_id":"1","category_name":"Series Drama"}]`)
+	panel.SetList("get_series", `[{"name":"Dark (2017)","series_id":"5","category_id":"1"},{"name":"Lost (2004)","series_id":"6","category_id":"1"}]`)
+	for series, episode := range map[string]string{"5": "100", "6": "200"} {
+		panel.SetSeries(series, fmt.Sprintf(`{"seasons":[],"info":{},"episodes":{"1":[{"id":"%s","episode_num":"1","season":1,"container_extension":"mp4"}]}}`, episode))
+	}
+	dark, lost := testkit.Content(1<<16), testkit.Content(1<<15)
+	panel.AddEpisode("100", "mp4", dark)
+	panel.AddEpisode("200", "mp4", lost)
+	s := newStand(t, panel)
+	s.sync()
+	ctx, stop := context.WithCancel(context.Background())
+	running := make(chan struct{})
+	go func() {
+		defer close(running)
+		s.manager.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-running
+	})
+
+	saved := filepath.Join(s.cfg.DataDir, "ids.json")
+	synced, err := os.Stat(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	episode := s.firstEpisode("Dark (2017)")
+
+	// The proxy may be killed at any moment: only what is on disk counts. The file is only read once written, because
+	// Windows refuses to replace a file that is open.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if now, err := os.Stat(saved); err == nil && !now.ModTime().Equal(synced.ModTime()) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("an episode number handed out to a player was not saved")
+		}
+	}
+	restarted := standFor(t, s.cfg)
+	if !restarted.manager.Restore() {
+		t.Fatal("a restart should restore the catalog from disk")
+	}
+	restarted.firstEpisode("Lost (2004)")
+
+	status, _, body := restarted.get(restarted.streamURL("series", episode, "mp4"))
+	if status != http.StatusOK || !bytes.Equal(body, dark) {
+		t.Fatalf("after a restart the episode a player kept plays something else: status %d, %d bytes", status, len(body))
+	}
+}
+
+// firstEpisode opens a series as a player does and returns the number of its first episode.
+func (s *stand) firstEpisode(name string) string {
+	s.t.Helper()
+	for _, series := range s.rows("get_series") {
+		if series["name"] != name {
+			continue
+		}
+		_, _, body := s.get(s.api("get_series_info", "series_id", id(series["series_id"])))
+		var details struct {
+			Episodes map[string][]struct {
+				ID string `json:"id"`
+			} `json:"episodes"`
+		}
+		if err := json.Unmarshal(body, &details); err != nil {
+			s.t.Fatal(err)
+		}
+		if len(details.Episodes["1"]) == 0 {
+			s.t.Fatalf("%s has no episodes: %s", name, body)
+		}
+		return details.Episodes["1"][0].ID
+	}
+	s.t.Fatalf("%s is not in the catalog", name)
+	return ""
+}
+
 func TestProviderOutageKeepsItsLastGoodCatalog(t *testing.T) {
 	first, _ := libraryPanel(t, "10", testkit.Content(1024))
 	second := testkit.NewPanel(t)
@@ -685,6 +764,102 @@ func TestLiveChannelsPlayThroughTheAPI(t *testing.T) {
 	if _, err := io.ReadFull(response.Body, make([]byte, 20_000)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestChannelsOfferedAsHLSAreRelayedWithoutTheProviderAddress(t *testing.T) {
+	panel := testkit.NewPanel(t)
+	panel.SetList("get_live_categories", `[{"category_id":"1","category_name":"News"}]`)
+	panel.SetList("get_live_streams", `[{"name":"News One","stream_id":"7","category_id":"1"}]`)
+	offered := panel.AddHLSChannel("7")
+	cfg := testkit.Config(t, panel)
+	cfg.Users = append(cfg.Users, config.User{Username: "neighbour", Password: "neighbour-secret"})
+	s := standFor(t, cfg)
+	s.sync()
+	channel := id(s.rows("get_live_streams")[0]["stream_id"])
+	provider := []string{testkit.Username, testkit.Password, strings.TrimPrefix(panel.URL(), "http://"), "session-token"}
+
+	for _, extension := range []string{"m3u8", "ts"} {
+		t.Run("asked as "+extension, func(t *testing.T) {
+			master := relayedPlaylist(t, s.streamURL("live", channel, extension), provider)
+			media := relayedPlaylist(t, listedIn(master)[0], provider)
+
+			parts := listedIn(media)
+			want := [][]byte{offered.Key, offered.Segments[0], offered.Segments[1]}
+			if len(parts) != len(want) {
+				t.Fatalf("listed %v in %s", parts, media)
+			}
+			for i, address := range parts {
+				status, _, body := s.get(address)
+				if status != http.StatusOK || !bytes.Equal(body, want[i]) {
+					t.Fatalf("%s: status %d, %d bytes", address, status, len(body))
+				}
+			}
+			at := strings.LastIndex(parts[1], "/") + 1
+			swapped := byte('A')
+			if parts[1][at] == swapped {
+				swapped = 'B'
+			}
+			tampered := parts[1][:at] + string(swapped) + parts[1][at+1:]
+			if status, _, _ := s.get(tampered); status != http.StatusNotFound {
+				t.Fatalf("a name the proxy did not give answered %d", status)
+			}
+			stranger := strings.Replace(parts[1], "/"+testkit.ViewerPassword+"/", "/wrong/", 1)
+			if status, _, _ := s.get(stranger); status != http.StatusUnauthorized {
+				t.Fatalf("a segment asked without the viewer's login answered %d", status)
+			}
+			neighbour := strings.Replace(parts[1], "/"+testkit.ViewerName+"/"+testkit.ViewerPassword+"/", "/neighbour/neighbour-secret/", 1)
+			if status, _, _ := s.get(neighbour); status != http.StatusNotFound {
+				t.Fatalf("a name given to one viewer answered another with %d", status)
+			}
+		})
+	}
+}
+
+// relayedPlaylist reads a playlist the proxy relays, which must name nothing of the provider and must not send the
+// player to it.
+func relayedPlaylist(t *testing.T, address string, provider []string) string {
+	t.Helper()
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "#EXTM3U") {
+		t.Fatalf("%s: status %d, location %q, body %s", address, response.StatusCode, response.Header.Get("Location"), body)
+	}
+	if kind := response.Header.Get("Content-Type"); kind != "application/vnd.apple.mpegurl" {
+		t.Fatalf("content type %q", kind)
+	}
+	for _, secret := range provider {
+		if strings.Contains(string(body), secret) {
+			t.Fatalf("the playlist names the provider (%s): %s", secret, body)
+		}
+	}
+	return string(body)
+}
+
+// listedIn returns the addresses a playlist lists, in order: those of tags, then of lines.
+func listedIn(playlist string) []string {
+	var addresses []string
+	attribute := regexp.MustCompile(`URI="([^"]*)"`)
+	for line := range strings.Lines(playlist) {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "":
+		case strings.HasPrefix(line, "#"):
+			for _, match := range attribute.FindAllStringSubmatch(line, -1) {
+				addresses = append(addresses, match[1])
+			}
+		default:
+			addresses = append(addresses, line)
+		}
+	}
+	return addresses
 }
 
 func TestMovieTooSlowForItsBitrateMovesToAnIdenticalCopy(t *testing.T) {

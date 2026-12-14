@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,9 +14,14 @@ const firstID int64 = 100000
 
 // IDs keeps the numbers players know stable across syncs, so favorites and resume points survive.
 type IDs struct {
-	mu       sync.Mutex
-	path     string
-	dirty    bool
+	mu sync.Mutex
+	// saving keeps saves in order, so that an older copy never replaces a newer one.
+	saving sync.Mutex
+	path   string
+	dirty  bool
+	// handed signals that numbers were handed out between syncs, or that saving them failed: nothing else saves them
+	// before the next sync.
+	handed   chan struct{}
 	Next     int64            `json:"next"`
 	Keys     map[string]int64 `json:"keys"`
 	Aliases  map[int64]int64  `json:"aliases"`
@@ -23,7 +29,7 @@ type IDs struct {
 }
 
 func LoadIDs(path string) (*IDs, error) {
-	ids := &IDs{path: path, Next: firstID, Keys: map[string]int64{}, Aliases: map[int64]int64{}, Episodes: map[int64]int64{}}
+	ids := &IDs{path: path, handed: make(chan struct{}, 1), Next: firstID, Keys: map[string]int64{}, Aliases: map[int64]int64{}, Episodes: map[int64]int64{}}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return ids, nil
@@ -53,16 +59,27 @@ func (s *IDs) assignLocked(key string) int64 {
 	return s.Next
 }
 
+// AssignEpisode numbers an episode when a player opens its series, which happens between syncs.
 func (s *IDs) AssignEpisode(series int64, season, episode int) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id := s.assignLocked(fmt.Sprintf("episode|%d|%d|%d", series, season, episode))
+	key := fmt.Sprintf("episode|%d|%d|%d", series, season, episode)
+	_, known := s.Keys[key]
+	id := s.assignLocked(key)
 	if s.Episodes[id] != series {
 		s.Episodes[id] = series
 		s.dirty = true
+		known = false
+	}
+	if !known {
+		s.signal()
 	}
 	return id
 }
+
+// Handed signals once numbers were handed out between syncs, or failed to be saved, so that whoever owns the file
+// saves them.
+func (s *IDs) Handed() <-chan struct{} { return s.handed }
 
 func (s *IDs) EpisodeSeries(id int64) (int64, bool) {
 	s.mu.Lock()
@@ -123,21 +140,39 @@ func (s *IDs) GroupID(keys []string, used map[int64]bool) int64 {
 	return chosen
 }
 
+// Save writes the numbers when any changed. Numbers keep being handed out while the file is written.
 func (s *IDs) Save() error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !s.dirty {
+		s.mu.Unlock()
 		return nil
 	}
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	if err := writeAtomic(s.path, raw); err != nil {
-		return err
-	}
+	// A copy is quick to take, while encoding a large file would hold up every player asking for a title.
+	snapshot := &IDs{Next: s.Next, Keys: maps.Clone(s.Keys), Aliases: maps.Clone(s.Aliases), Episodes: maps.Clone(s.Episodes)}
 	s.dirty = false
+	s.mu.Unlock()
+	raw, err := json.Marshal(snapshot)
+	if err == nil {
+		err = writeAtomic(s.path, raw)
+	}
+	if err != nil {
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
+		// The numbers still wait to be saved: whoever owns the file tries again.
+		s.signal()
+		return err
+	}
 	return nil
+}
+
+func (s *IDs) signal() {
+	select {
+	case s.handed <- struct{}{}:
+	default:
+	}
 }
 
 func writeAtomic(path string, data []byte) error {

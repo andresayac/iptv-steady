@@ -443,7 +443,7 @@ accounts:
 - Problems between this server and the viewer are outside its reach. On Linux, enabling BBR helps over long distances:
   `sysctl -w net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr`.
 - Live channels reconnect and switch accounts, but play without a delay buffer: the video between two connections is lost, and a pause longer than the player's own buffer shows.
-- Channels requested as HLS, or that answer a `.ts` request with an HLS playlist, are redirected to the provider. That exposes its address to the player and leaves those channels without account switching. Providers that only offer HLS should publish `sections: [vod, series]`.
+- Channels requested as HLS, or that answer a `.ts` request with an HLS playlist, are relayed playlist by playlist. Every address in the provider's playlist becomes a sealed name on this server that only the viewer it was given to can use, so players never see the provider's address or credentials. These channels do not switch accounts while playing and do not show in the web panel. The proxy does not count them against an account's connections, though the provider does. After a restart the sealed names stop working, and a player watching such a channel has to open it again.
 - Identity is based on names, years and posters. The same film under unrelated names stays duplicated. Channels join when their names match within a category, and a + after a word counts, so *Win Sports+* stays apart from *Win Sports*.
 - A title appears only in the first category its provider gives it, even when the provider lists it in several.
 - The guide at `/xmltv.php` joins the guides of every account whose guide lists programmes, read again every 6 hours. A channel takes its programmes from the first account whose guide has them, and an account whose guide fails keeps its last good one. Players asking for a channel's next programmes get them from that guide too. A channel shows programmes only when its guide id is in one of those guides: see `guide_ids`. Catch-up is not supported.
@@ -456,7 +456,7 @@ This software provides no content: you are responsible for your accounts and for
 
 ## Planned
 
-- A delay buffer and a full HLS relay for live channels
+- A delay buffer for live channels, and account switching for channels relayed as HLS
 - Optional TMDB enrichment: posters, clean names and joining translated titles
 - Settings from the web panel
 

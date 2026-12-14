@@ -78,8 +78,10 @@ type Request struct {
 type asset struct {
 	content []byte
 	live    bool
-	queued  []Fault
-	always  *Fault
+	// serve answers in place of a file or channel, unless a fault strikes.
+	serve  func(http.ResponseWriter, *http.Request)
+	queued []Fault
+	always *Fault
 }
 
 // Panel is a fake provider. Faults are consumed one per request, unless set with Always.
@@ -141,6 +143,66 @@ func (p *Panel) AddEpisode(id, extension string, content []byte) string {
 
 func (p *Panel) AddChannel(id string) string {
 	return p.add(streamPath("live", id, "ts"), &asset{live: true})
+}
+
+// HLSChannel is a channel a panel offers as HLS only.
+type HLSChannel struct {
+	// Segments are what its playlist lists, in order.
+	Segments [][]byte
+	// Key is the key its playlist names.
+	Key []byte
+	// Paths are where the panel serves its playlists, segments and key, credentials included.
+	Paths []string
+}
+
+// AddHLSChannel offers a channel as HLS only. Asked for as .m3u8 it redirects to a playlist elsewhere, as real panels do,
+// and asked for as .ts it answers a playlist too. The playlists name the provider's credentials, list a segment by a
+// relative address and another by a full one, and name a key by an absolute path.
+func (p *Panel) AddHLSChannel(id string) HLSChannel {
+	session := fmt.Sprintf("/hlsr/session-token/%s/%s/%s", Username, Password, id)
+	key := fmt.Sprintf("/keys/%s/%s/%s.key", Username, Password, id)
+	channel := HLSChannel{Segments: [][]byte{liveContent(3), liveContent(5)}, Key: Content(16)}
+	text := func(body string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/x-mpegURL")
+			fmt.Fprint(w, body)
+		}
+	}
+	binary := func(content []byte, kind string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", kind)
+			w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+			_, _ = w.Write(content)
+		}
+	}
+	media := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n" +
+		fmt.Sprintf("#EXT-X-KEY:METHOD=AES-128,URI=\"%s\",IV=0x1\n", key) +
+		"#EXTINF:2.0,\nseg1.ts\n" +
+		fmt.Sprintf("#EXTINF:2.0,\n%s%s/low/seg2.ts\n", p.URL(), session)
+	served := map[string]func(http.ResponseWriter, *http.Request){
+		streamPath("live", id, "m3u8"): func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, p.URL()+session+"/master.m3u8", http.StatusFound)
+		},
+		streamPath("live", id, "ts"): text(fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n%s/low/index.m3u8\n", session)),
+		session + "/master.m3u8":     text("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nlow/index.m3u8\n"),
+		session + "/low/index.m3u8":  text(media),
+		session + "/low/seg1.ts":     binary(channel.Segments[0], "video/mp2t"),
+		session + "/low/seg2.ts":     binary(channel.Segments[1], "video/mp2t"),
+		key:                          binary(channel.Key, "application/octet-stream"),
+	}
+	for path, serve := range served {
+		p.add(path, &asset{serve: serve})
+		channel.Paths = append(channel.Paths, path)
+	}
+	return channel
+}
+
+func liveContent(packets int) []byte {
+	content := Content(livePacket * packets)
+	for i := 0; i < len(content); i += livePacket {
+		content[i] = tsSync
+	}
+	return content
 }
 
 func (p *Panel) Inject(path string, faults ...Fault) {
@@ -252,6 +314,10 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case item == nil:
 		http.NotFound(w, r)
+	case item.serve != nil && fault.Kind == 0:
+		item.serve(w, r)
+	case item.serve != nil:
+		serveLive(w, r, fault)
 	case item.live:
 		serveLive(w, r, fault)
 	default:
