@@ -176,3 +176,37 @@ func TestAnAdminLoginNeedsAStrongPassword(t *testing.T) {
 		t.Fatalf("without an admin login the panel is off, not wrong: %v", err)
 	}
 }
+
+func TestCORSAndArtworkSettingsAreChecked(t *testing.T) {
+	cfg := &Config{Server: Server{ProxyImages: "always", CORS: CORS{
+		Origins: []string{"https://Player.Example/", "player.example", "https://*.tv.example:8443", "*"},
+		Headers: []string{"X-Token", "X Token", "*"},
+		MaxAge:  -1,
+	}}}
+	err := cfg.Validate()
+	for _, want := range []string{
+		"server.proxy_images must be browsers, all or off",
+		`server.cors.origins has "player.example"`,
+		`server.cors.headers has "X Token"`,
+		"server.cors.max_age must not be negative",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error should mention %q: %v", want, err)
+		}
+	}
+	for _, accepted := range []string{"Player.Example", "tv.example:8443", `"*"`, "X-Token"} {
+		if strings.Contains(err.Error(), accepted) {
+			t.Fatalf("error should accept %s: %v", accepted, err)
+		}
+	}
+	if cfg.Server.CORS.Origins[0] != "https://player.example" {
+		t.Fatalf("origin kept as %q", cfg.Server.CORS.Origins[0])
+	}
+
+	for mode, wantError := range map[string]bool{ImagesAll: true, ImagesBrowsers: true, ImagesOff: false, "": false} {
+		err := (&Config{Server: Server{ProxyImages: mode}}).Validate()
+		if mentions := err != nil && strings.Contains(err.Error(), "needs server.public_url"); mentions != wantError {
+			t.Fatalf("proxy_images %q without public_url: %v", mode, err)
+		}
+	}
+}

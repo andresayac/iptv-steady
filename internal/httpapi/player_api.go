@@ -126,10 +126,10 @@ func (s *Server) writeStreams(w http.ResponseWriter, r *http.Request, user *conf
 		return
 	}
 	if category := r.FormValue("category_id"); category != "" {
-		writePayload(w, r, section.ListCategory(parseID(category)))
+		writePayload(w, r, section.ListCategory(parseID(category), s.art(w, r)))
 		return
 	}
-	writePayload(w, r, section.List())
+	writePayload(w, r, section.List(s.art(w, r)))
 }
 
 func (s *Server) handleMovieInfo(w http.ResponseWriter, r *http.Request, user *config.User) {
@@ -139,7 +139,7 @@ func (s *Server) handleMovieInfo(w http.ResponseWriter, r *http.Request, user *c
 		return
 	}
 	scope := scopeOf(user)
-	writeRawJSON(w, s.details.movie(r.Context(), title, scope))
+	writeRawJSON(w, s.leadArt(s.details.movie(r.Context(), title, scope), s.art(w, r)))
 	// A viewer opens a film's page before playing it: time enough to learn how rich each copy is.
 	go s.engine.Measure(context.Background(), mediaOf(xtream.VOD, title, scope))
 }
@@ -163,7 +163,7 @@ func (s *Server) handleSeriesInfo(w http.ResponseWriter, r *http.Request, user *
 		writeJSON(w, empty)
 		return
 	}
-	writeRawJSON(w, body)
+	writeRawJSON(w, s.leadArt(body, s.art(w, r)))
 }
 
 func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request, user *config.User, action string) {

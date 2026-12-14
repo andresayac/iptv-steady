@@ -82,6 +82,7 @@ func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 		header := w.Header()
 		header.Del("Access-Control-Allow-Origin")
 		header.Del("Access-Control-Expose-Headers")
+		header.Del("Access-Control-Allow-Credentials")
 		header.Set("Cache-Control", "no-store")
 		header.Set("X-Content-Type-Options", "nosniff")
 		header.Set("X-Frame-Options", "DENY")

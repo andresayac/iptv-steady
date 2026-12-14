@@ -246,12 +246,19 @@ The log should show a `listening` line. If the port is taken, the service stops 
 
 Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to localhost. Disable response buffering there, or the rescue buffer will not work as intended; `deploy/nginx.conf.example` shows how. Behind Cloudflare, keep the DNS record unproxied so video does not pass through its CDN.
 
+### Players in web pages
+
+A player that runs in a web page reads lists, the guide, streams and artwork with the page's own requests, and its browser lets it read an answer only when the answer names the page's site. The proxy does so for pages of any site, so a player served from another address works as is. `server.cors` limits that to some sites (`https://player.example.com`, or `https://*.example.com` for its subdomains), lets pages send cookies or an HTTP login, or allows more request headers. If your reverse proxy adds CORS headers itself, set `server.cors.off: true`: browsers refuse an answer that carries them twice.
+
+Logos, covers and backdrops come from your providers' image hosts, and few of those let pages of other sites read them. With `PUBLIC_URL` set, lists, details and playlists asked for by a web page name that artwork on this server instead, under `/art/`, and the proxy fetches each image from its host. Players outside a browser keep fetching artwork from its host. `server.proxy_images: all` does it for every player, and `off` for none. The proxy fetches artwork only from hosts the catalog or a title's details name, only images, up to 20 MiB, and never from its own machine or network. Browsers keep each image a day. The guide at `/xmltv.php` keeps the channel icons its providers give.
+
 ## Configuration
 
 `config.yaml`, copied from `config.example.yaml`, holds all behavior. Secrets live in `.env` and are referenced as `${NAME}`. Accounts are listed in order of preference, which settles ties between copies. Neither file is committed.
 
 | Section | Controls |
 |---|---|
+| `server` | Address, public address, timeouts, which web pages may read the answers (`cors`), and artwork through the proxy for web pages (`proxy_images`) |
 | `users` | Who may connect, and on how many devices each may play at once (`max_connections`, 0 for no limit). A device is a player at one address: zapping or the many requests of one film count once. A device keeps its place 30 seconds after its last stream ends, so a player that reopens is never shut out, and a device over the limit gets HTTP 403. Behind a reverse proxy, pass the viewer's address in `X-Real-IP`. A user may also have `accounts`, `sections`, `expires_at`, `note` and `disabled`, as in the panel. Once the panel has run, it manages users instead |
 | `admin` | The login of the panel at `/admin`. Without one the panel is off |
 | `accounts` | Provider logins, in order of preference: address, login, `max_connections` (0 to use what the provider reports), `sections`, `release_lag`, `live_release_lag`, `tag` and `disabled`. Once the panel has run, it manages accounts instead |

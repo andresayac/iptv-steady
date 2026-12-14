@@ -78,7 +78,7 @@ func TestAScopeSeesWhatItsAccountsCarryUnderTheNumbersEveryoneSees(t *testing.T)
 	if got := categoryNamesOf(view); !slices.Equal(got, []string{"Action"}) {
 		t.Fatalf("categories = %v: Drama holds nothing of the second account", got)
 	}
-	rows := decodeRows(t, view.List())
+	rows := decodeRows(t, view.List(Art{}))
 	for _, row := range rows {
 		title := whole.Lookup(int64(row["stream_id"].(float64)))
 		if title == nil || title.Name != row["name"] {
@@ -88,7 +88,7 @@ func TestAScopeSeesWhatItsAccountsCarryUnderTheNumbersEveryoneSees(t *testing.T)
 			t.Fatalf("row %v: the extension and category should be the second account's", row)
 		}
 	}
-	if len(decodeRows(t, view.ListCategory(matrix.CategoriesIn(Scope{})[0]))) != 0 {
+	if len(decodeRows(t, view.ListCategory(matrix.CategoriesIn(Scope{})[0], Art{}))) != 0 {
 		t.Fatal("the view listed titles in a category its accounts do not list them in")
 	}
 	if matrix.ExtensionIn(scope) != "mp4" || matrix.ExtensionIn(Scope{}) != "mkv" {
@@ -103,7 +103,7 @@ func TestAScopeSeesWhatItsAccountsCarryUnderTheNumbersEveryoneSees(t *testing.T)
 	if channel.Name != "Caracol [A+B]" || live.NameIn(channel, scope) != "Caracol [B]" {
 		t.Fatalf("names: whole %q, scoped %q", channel.Name, live.NameIn(channel, scope))
 	}
-	if rows := decodeRows(t, live.View(scope).List()); rows[0]["name"] != "Caracol [B]" {
+	if rows := decodeRows(t, live.View(scope).List(Art{})); rows[0]["name"] != "Caracol [B]" {
 		t.Fatalf("channel row = %v", rows[0])
 	}
 }

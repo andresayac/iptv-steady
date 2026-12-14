@@ -199,17 +199,17 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	buffered := bufio.NewWriterSize(out, playlistBufferSize)
 	defer buffered.Flush()
-	base := s.publicBase(r)
+	base, art := s.publicBase(r), s.art(w, r)
 	credentials := url.PathEscape(username) + "/" + url.PathEscape(password)
 	fmt.Fprintln(buffered, "#EXTM3U")
 	for _, kind := range []xtream.Kind{xtream.Live, xtream.VOD} {
 		if section := s.sectionFor(user, kind); section != nil {
-			writeEntries(buffered, section, scopeOf(user), base, credentials)
+			writeEntries(buffered, section, scopeOf(user), art, base, credentials)
 		}
 	}
 }
 
-func writeEntries(w io.Writer, section *catalog.Section, scope catalog.Scope, base, credentials string) {
+func writeEntries(w io.Writer, section *catalog.Section, scope catalog.Scope, art catalog.Art, base, credentials string) {
 	names := make(map[int64]string, len(section.Categories))
 	for _, category := range section.Categories {
 		names[category.ID] = category.Name
@@ -220,7 +220,7 @@ func writeEntries(w io.Writer, section *catalog.Section, scope catalog.Scope, ba
 			segment, extension = "live", defaultLiveExtension
 		}
 		name := section.NameIn(title, scope)
-		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n", attribute(title.EPG), attribute(name), attribute(title.Icon), attribute(names[title.CategoriesIn(scope)[0]]), attribute(name))
+		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n", attribute(title.EPG), attribute(name), attribute(art.URL(title.Icon)), attribute(names[title.CategoriesIn(scope)[0]]), attribute(name))
 		fmt.Fprintf(w, "%s/%s/%s/%d.%s\n", base, segment, credentials, title.ID, extension)
 	}
 }

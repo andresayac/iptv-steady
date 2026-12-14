@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"slices"
 	"strconv"
+	"sync"
 
 	"iptv-steady/internal/xtream"
 )
@@ -107,22 +108,22 @@ func yearText(year int) string {
 	return strconv.Itoa(year)
 }
 
-// row is a title as the section's scope shows it, listed in category.
-func (s *Section) row(number int, t *Title, category int64) any {
+// row is a title as the section's scope shows it, listed in category, with its artwork where art leads it.
+func (s *Section) row(number int, t *Title, category int64, art Art) any {
 	categoryID := strconv.FormatInt(category, 10)
 	categories := t.CategoriesIn(s.scope)
 	rating5, _ := strconv.ParseFloat(t.Rating5, 64)
 	switch s.Kind {
 	case xtream.Series:
-		out := seriesRow{Num: number, Name: t.Name, StreamType: "series", SeriesID: t.ID, Cover: t.Icon, Modified: t.Modified, Rating: t.Rating, Rating5: rating5, CategoryID: categoryID, CategoryIDs: categories}
+		out := seriesRow{Num: number, Name: t.Name, StreamType: "series", SeriesID: t.ID, Cover: art.URL(t.Icon), Modified: t.Modified, Rating: t.Rating, Rating5: rating5, CategoryID: categoryID, CategoryIDs: categories}
 		if !s.slim {
-			out.Title, out.Year, out.Plot, out.Cast, out.Director, out.Genre, out.ReleaseDate, out.Backdrop, out.Trailer, out.Runtime = t.BareName(), yearText(t.Year), t.Plot, t.Cast, t.Director, t.Genre, t.ReleaseDate, t.Backdrop, t.Trailer, t.Runtime
+			out.Title, out.Year, out.Plot, out.Cast, out.Director, out.Genre, out.ReleaseDate, out.Backdrop, out.Trailer, out.Runtime = t.BareName(), yearText(t.Year), t.Plot, t.Cast, t.Director, t.Genre, t.ReleaseDate, art.urls(t.Backdrop), t.Trailer, t.Runtime
 		}
 		return out
 	case xtream.Live:
-		return liveRow{Num: number, Name: s.NameIn(t, s.scope), StreamType: "live", StreamID: t.ID, StreamIcon: t.Icon, EPG: t.EPG, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories}
+		return liveRow{Num: number, Name: s.NameIn(t, s.scope), StreamType: "live", StreamID: t.ID, StreamIcon: art.URL(t.Icon), EPG: t.EPG, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories}
 	}
-	out := vodRow{Num: number, Name: t.Name, StreamType: "movie", StreamID: t.ID, StreamIcon: t.Icon, Rating: t.Rating, Rating5: rating5, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories, Extension: t.ExtensionIn(s.scope)}
+	out := vodRow{Num: number, Name: t.Name, StreamType: "movie", StreamID: t.ID, StreamIcon: art.URL(t.Icon), Rating: t.Rating, Rating5: rating5, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories, Extension: t.ExtensionIn(s.scope)}
 	if !s.slim {
 		out.Title, out.Year, out.Plot, out.Cast, out.Director, out.Genre, out.ReleaseDate, out.Trailer, out.Runtime = t.BareName(), yearText(t.Year), t.Plot, t.Cast, t.Director, t.Genre, t.ReleaseDate, t.Trailer, t.Runtime
 	}
@@ -133,12 +134,10 @@ func (t *Title) PreferredExtension() string { return t.ExtensionIn(Scope{}) }
 
 func (s *Section) prepare() {
 	s.index = make(map[int64]*Title, len(s.Titles))
-	rows := make([]any, 0, len(s.Titles))
-	for i, t := range s.Titles {
+	for _, t := range s.Titles {
 		s.index[t.ID] = t
-		rows = append(rows, s.row(i+1, t, t.CategoriesIn(s.scope)[0]))
 	}
-	s.list = encodePayload(rows)
+	s.list = s.encodeList(Art{})
 	categories := make([]categoryRow, 0, len(s.Categories))
 	for _, c := range s.Categories {
 		categories = append(categories, categoryRow{ID: strconv.FormatInt(c.ID, 10), Name: c.Name})
@@ -146,22 +145,51 @@ func (s *Section) prepare() {
 	s.categories = encodePayload(categories)
 }
 
-func (s *Section) List() Payload { return s.list }
+func (s *Section) encodeList(art Art) Payload {
+	rows := make([]any, 0, len(s.Titles))
+	for i, t := range s.Titles {
+		rows = append(rows, s.row(i+1, t, t.CategoriesIn(s.scope)[0], art))
+	}
+	return encodePayload(rows)
+}
+
+// lazyPayload is built the first time it is asked for, once, however many ask at the same time.
+type lazyPayload struct {
+	once    sync.Once
+	payload Payload
+}
+
+// List returns every row, with artwork where art leads it. The rows with artwork led are built when first asked for.
+func (s *Section) List(art Art) Payload {
+	if !art.On() {
+		return s.list
+	}
+	found, _ := s.ledLists.LoadOrStore(art.prefix, &lazyPayload{})
+	led := found.(*lazyPayload)
+	led.once.Do(func() { led.payload = s.encodeList(art) })
+	return led.payload
+}
 
 func (s *Section) CategoryList() Payload { return s.categories }
 
-// ListCategory returns the rows of one category, built once per catalog generation.
-func (s *Section) ListCategory(category int64) Payload {
-	if cached, found := s.byCategory.Load(category); found {
+type categoryKey struct {
+	category int64
+	art      string
+}
+
+// ListCategory returns the rows of one category, with artwork where art leads it, built once per catalog generation.
+func (s *Section) ListCategory(category int64, art Art) Payload {
+	key := categoryKey{category: category, art: art.prefix}
+	if cached, found := s.byCategory.Load(key); found {
 		return cached.(Payload)
 	}
 	rows := []any{}
 	for _, t := range s.Titles {
 		if slices.Contains(t.CategoriesIn(s.scope), category) {
-			rows = append(rows, s.row(len(rows)+1, t, category))
+			rows = append(rows, s.row(len(rows)+1, t, category, art))
 		}
 	}
 	payload := encodePayload(rows)
-	s.byCategory.Store(category, payload)
+	s.byCategory.Store(key, payload)
 	return payload
 }

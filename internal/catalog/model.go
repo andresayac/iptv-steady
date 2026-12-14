@@ -83,6 +83,8 @@ type Section struct {
 	list       Payload
 	categories Payload
 	byCategory sync.Map
+	// ledLists are the lists with artwork led through the proxy, by prefix, built when first asked for.
+	ledLists sync.Map
 }
 
 func (s *Section) Lookup(id int64) *Title { return s.index[id] }
@@ -90,6 +92,7 @@ func (s *Section) Lookup(id int64) *Title { return s.index[id] }
 type Catalog struct {
 	FetchedAt time.Time
 	sections  map[xtream.Kind]*Section
+	art       artHosts
 }
 
 func (c *Catalog) Section(kind xtream.Kind) *Section { return c.sections[kind] }

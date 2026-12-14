@@ -611,7 +611,7 @@ func TestSlimListsOmitHeavyFields(t *testing.T) {
 	stream := movie("10", "Up (2009)", "1")
 	stream.Plot = "a long synopsis"
 	section := builder.Build(sources(account{"a", map[string]string{"1": "Drama"}, []xtream.Stream{stream}})).Section(xtream.VOD)
-	row := section.row(1, section.Titles[0], section.Titles[0].Categories[0]).(vodRow)
+	row := section.row(1, section.Titles[0], section.Titles[0].Categories[0], Art{}).(vodRow)
 	if row.Plot != "" {
 		t.Fatal("slim rows should not carry the plot")
 	}

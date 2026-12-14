@@ -1,0 +1,72 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"iptv-steady/internal/config"
+)
+
+func TestArtworkIsNeverFetchedFromTheServersOwnNetwork(t *testing.T) {
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
+	}))
+	t.Cleanup(host.Close)
+	upstream := config.Upstream{ConnectTimeout: time.Second, TLSTimeout: time.Second, HeaderTimeout: time.Second}
+
+	_, err := newArtwork(upstream, func() bool { return false }).client.Get(host.URL + "/a.png")
+	if !errors.Is(err, errLocalAddress) {
+		t.Fatalf("a local address should be refused: %v", err)
+	}
+	response, err := newArtwork(upstream, func() bool { return true }).client.Get(host.URL + "/a.png")
+	if err != nil {
+		t.Fatalf("a local address should be fetched when a provider is local too: %v", err)
+	}
+	response.Body.Close()
+}
+
+func preflight(handler http.Handler, origin, headers string) http.Header {
+	request := httptest.NewRequest(http.MethodOptions, "/player_api.php", nil)
+	request.Header.Set("Origin", origin)
+	request.Header.Set("Access-Control-Request-Method", "POST")
+	request.Header.Set("Access-Control-Request-Headers", headers)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	return recorder.Header()
+}
+
+func TestCORSCanAllowAnyHeaderAPageAsksFor(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Fatal("a preflight should be answered by CORS") })
+	header := preflight(newCORS(config.CORS{Headers: []string{"*"}}).handler(next), "https://player.example", "authorization, x-trace")
+	if header.Get("Access-Control-Allow-Headers") != "authorization, x-trace" || header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("headers = %v", header)
+	}
+	if !strings.Contains(header.Get("Access-Control-Allow-Methods"), "POST") {
+		t.Fatalf("POST should be allowed: %v", header)
+	}
+}
+
+func TestCORSWithCredentialsNamesThePageInsteadOfAnySite(t *testing.T) {
+	c := newCORS(config.CORS{Credentials: true})
+	if c.allowed("https://player.example") != "https://player.example" || c.allowed("") != "" {
+		t.Fatalf("allowed = %q", c.allowed("https://player.example"))
+	}
+	sub := newCORS(config.CORS{Origins: []string{"https://*.tv.example"}})
+	for origin, want := range map[string]string{
+		"https://capy.tv.example":     "https://capy.tv.example",
+		"https://a.b.tv.example":      "https://a.b.tv.example",
+		"https://tv.example":          "",
+		"http://capy.tv.example":      "",
+		"https://capy.tv.example:444": "",
+		"https://eviltv.example":      "",
+	} {
+		if got := sub.allowed(origin); got != want {
+			t.Errorf("allowed(%q) = %q, want %q", origin, got, want)
+		}
+	}
+}

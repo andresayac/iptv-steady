@@ -48,6 +48,56 @@ type Server struct {
 	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
 	IdleTimeout       time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
+	// CORS says which web pages may read the server's answers. Players outside a browser ignore it.
+	CORS CORS `yaml:"cors"`
+	// ProxyImages leads artwork through the server, for players in web pages: image hosts rarely let pages of other
+	// sites read their images. ImagesBrowsers, the default, does it for requests from web pages, ImagesAll for every
+	// player, ImagesOff for none. It needs PublicURL: without one, artwork goes as providers give it.
+	ProxyImages string `yaml:"proxy_images"`
+}
+
+const (
+	ImagesBrowsers = "browsers"
+	ImagesAll      = "all"
+	ImagesOff      = "off"
+)
+
+// CORS lets players in web pages of other sites read lists, the guide, streams and artwork. The zero CORS lets every
+// site read them, without cookies or HTTP logins.
+type CORS struct {
+	// Off answers no CORS header, for when a proxy in front, such as nginx, adds them: browsers refuse an answer that
+	// carries them twice.
+	Off bool `yaml:"off"`
+	// Origins are the sites allowed: https://player.example, https://*.example for its subdomains, or * for any.
+	// Empty allows any.
+	Origins []string `yaml:"origins"`
+	// Credentials lets pages send cookies or an HTTP login. Answers then name the page's site instead of *.
+	Credentials bool `yaml:"credentials"`
+	// Headers are the request headers pages may send besides those players use, or * for any.
+	Headers []string `yaml:"headers"`
+	// MaxAge is how long a browser keeps the answer to the question it asks before some requests. Zero means a day.
+	MaxAge time.Duration `yaml:"max_age"`
+}
+
+var (
+	corsOrigin = regexp.MustCompile(`^https?://(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*(:[0-9]{1,5})?$`)
+	headerName = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]+$`)
+)
+
+// Problems lists what is wrong with the CORS settings, and tidies the sites: browsers name them in lower case, without
+// a trailing slash.
+func (c *CORS) Problems() []string {
+	var p problems
+	for i, origin := range c.Origins {
+		origin = strings.TrimRight(strings.ToLower(strings.TrimSpace(origin)), "/")
+		p.require(origin == "*" || corsOrigin.MatchString(origin), "server.cors.origins has %q: give a site as https://host[:port], https://*.domain or *", c.Origins[i])
+		c.Origins[i] = origin
+	}
+	for _, header := range c.Headers {
+		p.require(headerName.MatchString(header), "server.cors.headers has %q, which is not a header name", header)
+	}
+	p.require(c.MaxAge >= 0, "server.cors.max_age must not be negative")
+	return p
 }
 
 // User is a viewer's login. Once the server has started, users live in the data directory and the admin panel changes
@@ -404,6 +454,14 @@ func (c *Config) Validate() error {
 	p.require(c.Server.Listen != "", "server.listen is required")
 	p.require(c.DataDir != "", "data_dir is required")
 	p.require(c.Upstream.UserAgent != "", "upstream.user_agent is required")
+	p = append(p, c.Server.CORS.Problems()...)
+	switch c.Server.ProxyImages {
+	case "", ImagesOff:
+	case ImagesBrowsers, ImagesAll:
+		p.require(c.Server.PublicURL != "", "server.proxy_images %q needs server.public_url: artwork addresses must name this server", c.Server.ProxyImages)
+	default:
+		p.require(false, "server.proxy_images must be %s, %s or %s", ImagesBrowsers, ImagesAll, ImagesOff)
+	}
 	// With an admin login, users and accounts can be added in the panel.
 	panel := c.Admin.Username != ""
 	p.require(len(c.Users) > 0 || panel, "at least one user is required, or the panel on to add them")

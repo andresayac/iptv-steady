@@ -6,6 +6,23 @@ server:
   read_header_timeout: 15s
   idle_timeout: 120s
   shutdown_timeout: 5s
+  # Which web pages may read lists, the guide, streams and artwork. Players outside a browser ignore it. Without this
+  # block, pages of any site may, without cookies or HTTP logins.
+  # cors:
+  #   # Sites allowed: https://player.example.com, https://*.example.com for its subdomains, or "*" for any.
+  #   origins: ["https://player.example.com"]
+  #   # Lets pages send cookies or an HTTP login. Answers then name the page's site instead of "*".
+  #   credentials: false
+  #   # Request headers pages may send besides those players use, or "*" for any.
+  #   headers: [Authorization]
+  #   # How long a browser keeps the answer to the question it asks before some requests. Default 24h.
+  #   max_age: 24h
+  #   # No CORS headers at all, when the reverse proxy in front adds them: browsers refuse an answer with two.
+  #   off: true
+  # Artwork (logos, covers, backdrops) through this server, at public_url/art/, for players in web pages: image hosts
+  # rarely let pages of other sites read their images. browsers, the default, for requests from web pages; all for
+  # every player; off for none. Needs public_url: without one, artwork goes as providers give it.
+  # proxy_images: browsers
 
 data_dir: data
 
