@@ -74,10 +74,17 @@ func (m *Manager) Restore() bool { return m.restore(true) }
 func (m *Manager) Peek() bool { return m.restore(false) }
 
 func (m *Manager) restore(save bool) bool {
+	all := m.pool.All()
+	read := make([]*xtream.Catalog, len(all))
+	var reading sync.WaitGroup
+	for i, account := range all {
+		reading.Go(func() { read[i], _ = m.readRaw(account.Name) })
+	}
+	reading.Wait()
 	var sources []Source
-	for _, account := range m.pool.All() {
-		if data, err := m.readRaw(account.Name); err == nil {
-			sources = append(sources, m.source(account.Name, data))
+	for i, account := range all {
+		if read[i] != nil {
+			sources = append(sources, m.source(account.Name, read[i]))
 		}
 	}
 	if len(sources) == 0 {
@@ -161,6 +168,10 @@ func (m *Manager) SaveIDs() {
 }
 
 func (m *Manager) Run(ctx context.Context) {
+	if ctx.Err() != nil {
+		// Stopped while the saved catalog was being read: no sync starts only to be cut short.
+		return
+	}
 	if catalog := m.Current(); catalog == nil || time.Since(catalog.FetchedAt) > m.interval {
 		m.syncAndLog(ctx)
 	}

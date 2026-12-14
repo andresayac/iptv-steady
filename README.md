@@ -262,6 +262,8 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 
 Restart after changing the configuration. Catalog rules apply right away from the saved catalogs, with no new requests to your providers, and channel numbers stay the same when you rename or join categories.
 
+The proxy answers as soon as it starts. Rebuilding the catalog from the saved copies takes a few seconds. Until then, lists, details and streams answer HTTP 503 with `Retry-After`, so players keep what they already show and ask again. Logging in works at once.
+
 ### Common setups
 
 Repairs during playback work the same way whatever you choose here. What changes is what the lists contain and how they look.

@@ -166,6 +166,20 @@ func (s *Server) publicBase(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
+// loadingRetry is how many seconds a player is asked to wait while there is no catalog yet, as just after a restart.
+const loadingRetry = "5"
+
+// catalogReady turns the request away with 503 and Retry-After while there is no catalog yet. An empty list could stay
+// in a player's cache, and a title not found would look gone for good.
+func (s *Server) catalogReady(w http.ResponseWriter) bool {
+	if s.catalog.Current() != nil {
+		return true
+	}
+	w.Header().Set("Retry-After", loadingRetry)
+	http.Error(w, "the catalog is loading, try again in a few seconds", http.StatusServiceUnavailable)
+	return false
+}
+
 func (s *Server) section(kind xtream.Kind) *catalog.Section {
 	if current := s.catalog.Current(); current != nil {
 		return current.Section(kind)

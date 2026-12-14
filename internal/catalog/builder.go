@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/xtream"
@@ -68,10 +69,24 @@ func (b *Builder) Build(sources []Source) *Catalog {
 			catalog.FetchedAt = source.Data.FetchedAt
 		}
 	}
-	for _, kind := range xtream.Kinds {
-		catalog.sections[kind] = b.section(kind, sources)
+	// Reading the rows is most of the work and needs nothing from other sections, so every section reads at once.
+	// Numbers are handed out one section after another, so they never depend on which section finished first.
+	read := make([]sectionRows, len(xtream.Kinds))
+	var reading sync.WaitGroup
+	for i, kind := range xtream.Kinds {
+		reading.Go(func() { read[i] = b.collect(kind, sources) })
+	}
+	reading.Wait()
+	for i, kind := range xtream.Kinds {
+		catalog.sections[kind] = b.section(kind, read[i])
 	}
 	return catalog
+}
+
+// sectionRows are the rows read from the accounts for one section, with the tallies reading them leaves.
+type sectionRows struct {
+	list  []*row
+	stats Stats
 }
 
 type row struct {
@@ -121,12 +136,11 @@ func newStats() Stats {
 	return Stats{Accounts: map[string]*AccountStats{}, BlockedContent: map[string]int{}, HiddenCategories: map[string]int{}}
 }
 
-func (b *Builder) section(kind xtream.Kind, sources []Source) *Section {
-	stats := newStats()
-	rows := b.collect(kind, sources, &stats)
+func (b *Builder) section(kind xtream.Kind, read sectionRows) *Section {
+	stats := read.stats
 	section := &Section{Kind: kind, slim: b.cfg.SlimLists}
 	categories := map[string]*categoryTally{}
-	groups := b.group(kind, rows, &stats)
+	groups := b.group(kind, read.list, &stats)
 	numbers := b.number(groups)
 	for i, g := range groups {
 		if !g.visible() {
@@ -203,44 +217,96 @@ func categoryOf(index map[string]providerCategory, stream *xtream.Stream) provid
 	return providerCategory{position: unlisted}
 }
 
-func (b *Builder) collect(kind xtream.Kind, sources []Source, stats *Stats) []*row {
-	var rows []*row
+// collect reads a section's rows from every account, each account's on its own, and lists them in the accounts' order.
+func (b *Builder) collect(kind xtream.Kind, sources []Source) sectionRows {
+	read := make([]sectionRows, len(sources))
+	var reading sync.WaitGroup
 	offset := 0
 	for priority, source := range sources {
 		if !source.publishes(kind) {
 			continue
 		}
 		listed := source.Data.Categories[kind]
-		names := categoryIndex(listed, offset)
+		categories := &accountCategories{listed: categoryIndex(listed, offset), facts: map[string]*categoryFacts{}}
 		offset += len(listed)
-		accountStats := &AccountStats{}
-		stats.Accounts[source.Account] = accountStats
-		streams := source.Data.Streams[kind]
-		stats.RawRows += len(streams)
-		for i := range streams {
-			r := b.row(kind, source.Account, priority, &streams[i], names, stats)
-			if r != nil {
-				accountStats.Rows++
-				r.order = len(rows)
-				rows = append(rows, r)
-			}
+		reading.Go(func() { read[priority] = b.readAccount(kind, source, priority, categories) })
+	}
+	reading.Wait()
+	all := sectionRows{stats: newStats()}
+	for priority, source := range sources {
+		if !source.publishes(kind) {
+			continue
+		}
+		part := read[priority]
+		all.stats.Accounts[source.Account] = &AccountStats{Rows: len(part.list)}
+		all.stats.RawRows += part.stats.RawRows
+		for category, count := range part.stats.BlockedContent {
+			all.stats.BlockedContent[category] += count
+		}
+		for category, count := range part.stats.HiddenCategories {
+			all.stats.HiddenCategories[category] += count
+		}
+		for _, r := range part.list {
+			r.order = len(all.list)
+			all.list = append(all.list, r)
 		}
 	}
-	return rows
+	return all
 }
 
-func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xtream.Stream, names map[string]providerCategory, stats *Stats) *row {
+// readAccount reads one account's rows of a section.
+func (b *Builder) readAccount(kind xtream.Kind, source Source, priority int, categories *accountCategories) sectionRows {
+	streams := source.Data.Streams[kind]
+	read := sectionRows{stats: newStats()}
+	read.stats.RawRows = len(streams)
+	for i := range streams {
+		if r := b.row(kind, source.Account, priority, &streams[i], categories, &read.stats); r != nil {
+			read.list = append(read.list, r)
+		}
+	}
+	return read
+}
+
+// accountCategories are one account's categories of a section: where each sits in the lists, and what the section makes
+// of each name, worked out once for all the titles it holds.
+type accountCategories struct {
+	listed map[string]providerCategory
+	facts  map[string]*categoryFacts
+}
+
+type categoryFacts struct {
+	folded string
+	origin string
+	key    string
+	shown  string
+	hidden bool
+}
+
+func (b *Builder) categoryFacts(kind xtream.Kind, name string, categories *accountCategories) *categoryFacts {
+	if facts, found := categories.facts[name]; found {
+		return facts
+	}
+	categorizer := b.categories[kind]
+	facts := &categoryFacts{folded: fold(name), origin: categorizer.origin(name)}
+	facts.key, facts.shown = categorizer.identify(name)
+	facts.hidden = b.filters.hidesCategory(facts.folded)
+	categories.facts[name] = facts
+	return facts
+}
+
+func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xtream.Stream, categories *accountCategories, stats *Stats) *row {
 	name := strings.TrimSpace(string(stream.Name))
 	id := stream.Identifier(kind)
 	if name == "" || id == "" {
 		return nil
 	}
-	listed := categoryOf(names, stream)
+	listed := categoryOf(categories.listed, stream)
 	category := listed.name
-	foldedCategory, foldedName := fold(category), fold(name)
+	facts := b.categoryFacts(kind, category, categories)
+	foldedName := fold(name)
 	r := &row{account: account, priority: priority, stream: stream, id: id, name: name}
-	r.blocked = b.filters.blocksContent(foldedCategory, foldedName, string(stream.IsAdult) == "1")
-	r.hidden = b.filters.hidesCategory(foldedCategory)
+	r.blocked = b.filters.blocksContent(facts.folded, foldedName, string(stream.IsAdult) == "1")
+	r.hidden = facts.hidden
 	switch {
 	case r.blocked:
 		stats.BlockedContent[category]++
@@ -259,14 +325,15 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 		}
 	}
 	r.poster = b.names.posterKey(stream.Artwork(kind))
-	r.categoryOrigin = b.categories[kind].origin(category)
-	r.categoryKey, r.categoryShown = b.categories[kind].identify(category)
+	r.categoryOrigin = facts.origin
+	r.categoryKey, r.categoryShown = facts.key, facts.shown
 	// A move by name keeps categoryOrigin, so the title keeps its number.
 	if named, found := b.categories[kind].named(foldedName); found {
-		r.categoryKey, r.categoryShown = b.categories[kind].identify(named)
+		moved := b.categoryFacts(kind, named, categories)
+		r.categoryKey, r.categoryShown = moved.key, moved.shown
 	}
 	r.categoryPosition = listed.position
-	r.score, r.label = evaluateTraits(b.traits, foldedName+" | "+foldedCategory)
+	r.score, r.label = evaluateTraits(b.traits, foldedName+" | "+facts.folded)
 	if kind == xtream.Live {
 		r.guide, r.guided = guideOf(b.guides, foldedName, r.categoryKey)
 	}

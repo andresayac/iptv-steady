@@ -5,8 +5,14 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
+	"golang.org/x/text/unicode/norm"
 
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/testkit"
@@ -21,6 +27,26 @@ func testNormalizer(t *testing.T) *normalizer {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// TestFoldDropsAccentsAsTheUnicodeChainDid holds fold to the result of the chain of transforms it once ran for every
+// name: keys, and the numbers kept under them, must not change.
+func TestFoldDropsAccentsAsTheUnicodeChainDid(t *testing.T) {
+	chain := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+	names := []string{
+		"", "plain ascii 2024", "ACCIÓN", "Pokémon", "Ñandú", "Ça Va", "Mãe", "ÜBER", "Tiếng Việt", "한국어", "日本語",
+		"Ελληνικά", "Ölçü", "e\u0301", "\u01c4", "İstanbul", "\ufb01lm", "emoji 😀", "\xff broken", "Ⅻ",
+		"a" + strings.Repeat("\u0301", 40) + "b",
+	}
+	for _, name := range names {
+		want, _, err := transform.String(chain, strings.ToLower(name))
+		if err != nil {
+			want = strings.ToLower(name)
+		}
+		if got := fold(name); got != want {
+			t.Errorf("fold(%q) = %q, want %q", name, got, want)
+		}
+	}
 }
 
 func TestParseTitle(t *testing.T) {

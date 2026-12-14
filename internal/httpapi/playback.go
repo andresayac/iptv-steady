@@ -40,6 +40,9 @@ func (s *Server) play(kind xtream.Kind) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
+		if !s.catalogReady(w) {
+			return
+		}
 		media, found := s.media(r.Context(), kind, id)
 		if !found {
 			http.NotFound(w, r)
@@ -140,11 +143,10 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	current := s.catalog.Current()
-	if current == nil {
-		http.Error(w, "catalog not ready", http.StatusServiceUnavailable)
+	if !s.catalogReady(w) {
 		return
 	}
+	current := s.catalog.Current()
 	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="playlist.m3u"`)
 	var out io.Writer = w

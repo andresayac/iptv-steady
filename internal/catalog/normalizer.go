@@ -7,9 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
-	"golang.org/x/text/runes"
-	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 
 	"iptv-steady/internal/config"
@@ -24,13 +23,29 @@ var (
 
 const edgePunctuation = " -|.:"
 
+// fold lowers a name and drops its accents, so that "Acción" and "accion" compare equal. It runs for every name of every
+// row, so plain ASCII, most names, goes no further than lowering.
 func fold(s string) string {
-	chain := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
-	folded, _, err := transform.String(chain, strings.ToLower(s))
-	if err != nil {
-		return strings.ToLower(s)
+	lower := strings.ToLower(s)
+	if isASCII(lower) {
+		return lower
 	}
-	return folded
+	bare := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(lower))
+	return norm.NFC.String(bare)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func tokenize(s string) []string {

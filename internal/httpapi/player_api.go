@@ -24,6 +24,9 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.FormValue("action")
+	if action != "" && !s.catalogReady(w) {
+		return
+	}
 	switch action {
 	case "":
 		s.writeLogin(w, r, user)

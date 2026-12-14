@@ -73,12 +73,15 @@ func (a *App) Close() { a.journal.Close() }
 func (a *App) Serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if a.catalog.Restore() {
-		slog.Info("catalog restored from disk")
-	}
 	var background sync.WaitGroup
 	background.Go(func() { a.pool.Run(ctx) })
-	background.Go(func() { a.catalog.Run(ctx) })
+	// The port opens at once. Until the saved catalog is read, players are asked to come back in a few seconds.
+	background.Go(func() {
+		if a.catalog.Restore() {
+			slog.Info("catalog restored from disk")
+		}
+		a.catalog.Run(ctx)
+	})
 	err := a.server.Run(ctx)
 	cancel()
 	background.Wait()

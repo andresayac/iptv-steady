@@ -334,6 +334,34 @@ func TestStreamsRequireValidCredentialsAndKnownTitles(t *testing.T) {
 	}
 }
 
+func TestPlayersAreAskedToComeBackWhileTheCatalogLoads(t *testing.T) {
+	panel, _ := libraryPanel(t, "10", testkit.Content(1024))
+	s := newStand(t, panel)
+
+	if _, _, login := s.get(s.api("")); !strings.Contains(string(login), `"auth":1`) {
+		t.Fatalf("login before the catalog = %s", login)
+	}
+	playlist := fmt.Sprintf("%s/get.php?username=%s&password=%s&type=m3u_plus", s.front.URL, testkit.ViewerName, testkit.ViewerPassword)
+	for _, address := range []string{
+		s.api("get_vod_categories"), s.api("get_vod_streams"), s.api("get_series"), s.api("get_live_streams"),
+		s.api("get_vod_info", "vod_id", "100001"), playlist, s.streamURL("movie", 100001, "mp4"), s.streamURL("live", 100001, "ts"),
+	} {
+		status, header, _ := s.get(address)
+		if status != http.StatusServiceUnavailable || header.Get("Retry-After") == "" {
+			t.Fatalf("%s before the catalog: status %d, Retry-After %q", address, status, header.Get("Retry-After"))
+		}
+	}
+	if status, _, _ := s.get(fmt.Sprintf("%s/movie/%s/wrong/100001.mp4", s.front.URL, testkit.ViewerName)); status != http.StatusUnauthorized {
+		t.Fatalf("bad password before the catalog: status %d", status)
+	}
+
+	s.sync()
+	movie := id(s.rows("get_vod_streams")[0]["stream_id"])
+	if status, _, _ := s.get(s.streamURL("movie", movie, "mp4")); status != http.StatusOK {
+		t.Fatalf("movie once the catalog loaded: status %d", status)
+	}
+}
+
 func TestMovieDetailsUseProxyIdentifiers(t *testing.T) {
 	panel, _ := libraryPanel(t, "10", testkit.Content(1024))
 	s := newStand(t, panel)
