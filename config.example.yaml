@@ -122,6 +122,12 @@ catalog:
   # Categories then join only when named identically. Movie and series numbers stay the same either way.
   original_names: false
 
+  # Short tags shown after the name of each channel an account carries, in the order of their copies: "Caracol TV [P1+P2]".
+  # Channel numbers stay the same. Omit it to show none.
+  # channel_tags:
+  #   provider-one: P1
+  #   provider-two: P2
+
   # Turning a section off lists every provider entry on its own, and gives its titles new numbers.
   merge:
     vod: true

@@ -217,6 +217,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 | `catalog.identity` | How titles are recognized as the same |
 | `catalog.categories` | Category names, joining and order, shared or per section |
 | `catalog.copy_traits` | Which copy of a title plays first, and labels such as `[CAM]` |
+| `catalog.channel_tags` | Short tags after channel names, to show which accounts carry each channel |
 | `ranking` | How much each account's record at that hour weighs on which copy plays first |
 
 Restart after changing the configuration. Catalog rules apply right away from the saved catalogs, with no new requests to your providers, and channel numbers stay the same when you rename or join categories.
@@ -299,6 +300,15 @@ catalog:
       cartoons: Kids
       dibujos animados: Kids
       estrenos: Premieres
+```
+
+**See which provider carries each channel.** Each channel's name shows the tags of the accounts that carry it, in the catalog's order of their copies (quality, then the order of `accounts`): `Caracol TV [P2]`, or `Caracol [P1+P2]` when the channel joins copies from both. Only the name changes, so channel numbers and favorites stay. Accounts without a tag show nothing:
+
+```yaml
+catalog:
+  channel_tags:
+    provider-one: P1
+    provider-two: P2
 ```
 
 **Hide countries or topics you never watch.** Titles that only appear in those categories go with them. For providers that write codes such as `UK | News`, use a pattern like `'^uk\s*\|'`:

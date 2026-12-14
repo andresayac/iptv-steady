@@ -322,8 +322,26 @@ func (b *Builder) title(kind xtream.Kind, g group, used map[int64]bool, categori
 	if earliest > 0 {
 		t.Added = strconv.FormatInt(earliest, 10)
 	}
+	if kind == xtream.Live {
+		t.Name = b.tagged(t.Name, t.Copies)
+	}
 	countTitle(stats, accounts)
 	return t
+}
+
+// tagged adds to a channel's name the tags of the accounts that carry it, in the order of their copies: quality, then
+// the order of the accounts, as in "Caracol TV [MH+GP]". Only the name shown changes, so channel numbers stay the same.
+func (b *Builder) tagged(name string, copies []Copy) string {
+	var tags []string
+	for _, c := range copies {
+		if tag := strings.TrimSpace(b.cfg.ChannelTags[c.Account]); tag != "" && !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
+		}
+	}
+	if len(tags) == 0 {
+		return name
+	}
+	return name + " [" + strings.Join(tags, "+") + "]"
 }
 
 func fillMetadata(t *Title, kind xtream.Kind, s *xtream.Stream) {

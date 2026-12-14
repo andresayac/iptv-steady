@@ -121,3 +121,19 @@ func TestRankingNeedsItsSettingsOnlyWhenOn(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestChannelTagsMustNameAnAccount(t *testing.T) {
+	cfg := &Config{
+		Accounts: []Account{{Name: "mitvhogar", URL: "https://provider.example", Username: "u", Password: "p"}},
+		Catalog:  Catalog{ChannelTags: map[string]string{"mitvhogar": "MH", "gone": "GO", "blank": " "}},
+	}
+	err := cfg.Validate()
+	for _, want := range []string{`unknown account "gone"`, `unknown account "blank"`, `account "blank" an empty tag`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error should mention %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), `"mitvhogar"`) {
+		t.Fatalf("a tag for a known account was refused: %v", err)
+	}
+}

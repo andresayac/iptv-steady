@@ -148,6 +148,8 @@ type Catalog struct {
 	Identity      Identity    `yaml:"identity"`
 	Categories    Categories  `yaml:"categories"`
 	CopyTraits    []CopyTrait `yaml:"copy_traits"`
+	// ChannelTags maps account names to short tags shown after the name of each channel the account carries.
+	ChannelTags map[string]string `yaml:"channel_tags"`
 }
 
 type Merge struct {
@@ -305,6 +307,10 @@ func (c *Config) Validate() error {
 	}
 	for section := range c.Catalog.Categories.Sections {
 		p.require(slices.Contains(knownSections, section), "catalog.categories.sections has an unknown section %q", section)
+	}
+	for account, tag := range c.Catalog.ChannelTags {
+		p.require(seen[account], "catalog.channel_tags names an unknown account %q", account)
+		p.require(strings.TrimSpace(tag) != "", "catalog.channel_tags gives account %q an empty tag", account)
 	}
 	reserve := c.File.Reserve
 	p.require(reserve.Empty < reserve.Low && reserve.Low < reserve.Full, "file.reserve needs empty < low < full")

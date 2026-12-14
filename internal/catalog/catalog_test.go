@@ -506,3 +506,42 @@ func TestSlimListsOmitHeavyFields(t *testing.T) {
 		t.Fatal("the plot should stay available for details")
 	}
 }
+
+func TestChannelNamesShowTheTagsOfTheAccountsCarryingThem(t *testing.T) {
+	channels := func(account, id, name string) Source {
+		return Source{Account: account, Data: &xtream.Catalog{
+			FetchedAt:  time.Now(),
+			Categories: map[xtream.Kind][]xtream.Category{xtream.Live: {{ID: "1", Name: "Colombia"}}, xtream.VOD: {{ID: "1", Name: "Drama"}}},
+			Streams: map[xtream.Kind][]xtream.Stream{
+				xtream.Live: {movie(id, name, "1"), movie(id+"1", name, "1")},
+				xtream.VOD:  {movie(id, "Matrix (1999)", "1")},
+			},
+		}}
+	}
+	all := []Source{channels("first", "10", "Caracol"), channels("second", "20", "Caracol"), channels("untagged", "30", "Caracol TV")}
+	plain, ids := newTestBuilder(t, nil)
+	before := plain.Build(all).Section(xtream.Live)
+	builder, err := NewBuilder(func() config.Catalog {
+		cfg := testkit.Config(t).Catalog
+		cfg.ChannelTags = map[string]string{"first": "MH", "second": "GP"}
+		return cfg
+	}(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	catalog := builder.Build(all)
+
+	section := catalog.Section(xtream.Live)
+	if want := []string{"Caracol TV", "Caracol [MH+GP]"}; !slices.Equal(names(section), want) {
+		t.Fatalf("channels = %v, want %v", names(section), want)
+	}
+	for at, title := range section.Titles {
+		if title.ID != before.Titles[at].ID {
+			t.Fatalf("tagging %q changed its number", title.Name)
+		}
+	}
+	if movies := names(catalog.Section(xtream.VOD)); !slices.Equal(movies, []string{"Matrix (1999)"}) {
+		t.Fatalf("movies = %v; tags are for channels only", movies)
+	}
+}
