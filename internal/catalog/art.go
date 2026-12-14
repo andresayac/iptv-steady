@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -65,6 +66,20 @@ func artAddress(address string) (*url.URL, string) {
 		return nil, ""
 	}
 	return parsed, strings.ToLower(parsed.Host)
+}
+
+// ArtAvoided reports whether address is artwork on one of hosts, named without a port.
+func ArtAvoided(address string, hosts []string) bool {
+	if len(hosts) == 0 {
+		return false
+	}
+	parsed, _ := artAddress(address)
+	return parsed != nil && slices.ContainsFunc(hosts, func(host string) bool { return strings.EqualFold(host, parsed.Hostname()) })
+}
+
+// avoidedOnly reports whether a list holds artwork and all of it is on one of hosts.
+func avoidedOnly(addresses []string, hosts []string) bool {
+	return len(addresses) > 0 && !slices.ContainsFunc(addresses, func(address string) bool { return !ArtAvoided(address, hosts) })
 }
 
 // artHosts are the hosts of a catalog's artwork, found once.

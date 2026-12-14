@@ -43,7 +43,7 @@ type Server struct {
 
 func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engine *relay.Engine, store *settings.Store) *Server {
 	s := &Server{
-		cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool),
+		cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool, cfg.Catalog.AvoidArtworkHosts),
 		guides: guide.NewStore(pool, guideRefresh), devices: newDevices(), started: time.Now(), store: store, streams: newStreams(),
 	}
 	s.artwork = newArtwork(cfg.Upstream, filepath.Join(cfg.DataDir, "art"), s.localArtAllowed)

@@ -3,6 +3,7 @@ package catalog
 import (
 	"testing"
 
+	"iptv-steady/internal/config"
 	"iptv-steady/internal/xtream"
 )
 
@@ -58,5 +59,34 @@ func TestListsWithLedArtworkAreKeptApart(t *testing.T) {
 	}
 	if rows := decodeRows(t, section.ListCategory(category, Art{})); rows[0]["stream_icon"] != direct[0]["stream_icon"] {
 		t.Fatalf("category rows = %v", rows)
+	}
+}
+
+func TestArtworkOnAHostToAvoidGivesWayToAnotherCopys(t *testing.T) {
+	avoid := func(cfg *config.Catalog) { cfg.AvoidArtworkHosts = []string{"slow.example"} }
+	slow, good := movie("10", "Up (2009)", "1"), movie("20", "Up (2009)", "1")
+	slow.Icon, slow.Backdrop = "https://slow.example/public/images/up", xtream.TextList{"https://slow.example/up-wide"}
+	good.Icon, good.Backdrop = "https://image.tmdb.org/t/p/w600/up.jpg", xtream.TextList{"https://image.tmdb.org/t/p/w1280/up.jpg"}
+	only := movie("30", "Heat (1995)", "1")
+	only.Icon = "https://SLOW.example:443/public/images/heat"
+	both := sources(account{"a", map[string]string{"1": "Drama"}, []xtream.Stream{slow, only}}, account{"b", map[string]string{"1": "Drama"}, []xtream.Stream{good}})
+
+	builder, _ := newTestBuilder(t, avoid)
+	icons := map[string]*Title{}
+	for _, title := range builder.Build(both).Section(xtream.VOD).Titles {
+		icons[title.BareName()] = title
+	}
+	if up := icons["Up"]; up.Icon != good.Icon.String() || up.Backdrop[0] != "https://image.tmdb.org/t/p/w1280/up.jpg" || up.Copies[0].Account != "a" {
+		t.Fatalf("up = %+v", up)
+	}
+	if heat := icons["Heat"]; heat.Icon != only.Icon.String() {
+		t.Fatalf("a title with no other artwork should keep its own: %q", heat.Icon)
+	}
+
+	plain, _ := newTestBuilder(t, nil)
+	for _, title := range plain.Build(both).Section(xtream.VOD).Titles {
+		if title.BareName() == "Up" && title.Icon != slow.Icon.String() {
+			t.Fatalf("without hosts to avoid, the copy that plays first gives the artwork: %q", title.Icon)
+		}
 	}
 }

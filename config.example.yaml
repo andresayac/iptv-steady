@@ -199,6 +199,10 @@ catalog:
   #     category: '^colombia'
   #     id: caracolhd.co
 
+  # Image hosts a title takes its artwork from only when no copy has it elsewhere, for hosts that serve images slowly or
+  # cut them off. The poster then comes from another account's copy, in lists and in details; numbers do not change.
+  # avoid_artwork_hosts: [images.provider-one.example]
+
   # Turning a section off lists every provider entry on its own, and gives its titles new numbers.
   merge:
     vod: true

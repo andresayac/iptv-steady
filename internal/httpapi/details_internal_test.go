@@ -17,7 +17,7 @@ func newTestDetails(t *testing.T) *Details {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newDetails(cfg.Details, manager, pool)
+	return newDetails(cfg.Details, manager, pool, nil)
 }
 
 func TestMovieLengthComesFromItsDetails(t *testing.T) {

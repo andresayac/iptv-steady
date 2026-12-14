@@ -298,6 +298,9 @@ type Catalog struct {
 	ChannelTags map[string]string `yaml:"channel_tags"`
 	// GuideIDs give channels whose name matches a pattern the guide id players look up, in place of their provider's.
 	GuideIDs []GuideID `yaml:"guide_ids"`
+	// AvoidArtworkHosts are image hosts a title takes its artwork from only when no copy has artwork elsewhere: hosts
+	// that serve images slowly or cut them off.
+	AvoidArtworkHosts []string `yaml:"avoid_artwork_hosts"`
 }
 
 type GuideID struct {

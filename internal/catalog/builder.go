@@ -547,6 +547,7 @@ func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[stri
 	if earliest > 0 {
 		t.Added = strconv.FormatInt(earliest, 10)
 	}
+	b.avoidArtwork(t, kind, g.rows)
 	if kind == xtream.Live {
 		t.plain = t.Name
 		t.Name = tagged(t.Name, t.Copies, tags)
@@ -571,6 +572,28 @@ func tagged(name string, copies []Copy, tags map[string]string) string {
 		return name
 	}
 	return name + " [" + strings.Join(shown, "+") + "]"
+}
+
+// avoidArtwork takes a title's artwork from a copy that has it elsewhere when the copy that plays first has it on a host to
+// avoid.
+func (b *Builder) avoidArtwork(t *Title, kind xtream.Kind, rows []*row) {
+	avoid := b.cfg.AvoidArtworkHosts
+	if ArtAvoided(t.Icon, avoid) {
+		for _, r := range rows {
+			if icon := string(r.stream.Artwork(kind)); icon != "" && icon != "0" && !ArtAvoided(icon, avoid) {
+				t.Icon = icon
+				break
+			}
+		}
+	}
+	if avoidedOnly(t.Backdrop, avoid) {
+		for _, r := range rows {
+			if len(r.stream.Backdrop) > 0 && !avoidedOnly(r.stream.Backdrop, avoid) {
+				t.Backdrop = r.stream.Backdrop
+				break
+			}
+		}
+	}
 }
 
 func fillMetadata(t *Title, kind xtream.Kind, s *xtream.Stream) {

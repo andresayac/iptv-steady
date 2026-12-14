@@ -272,6 +272,7 @@ Logos, covers and backdrops come from your providers' image hosts, and few of th
 | `catalog.categories` | Category names, joining and order, and titles moved by name, shared or per section |
 | `catalog.copy_traits` | Which copy of a title plays first, and labels such as `[CAM]` |
 | `catalog.channel_tags` | Short tags after channel names, to show which accounts carry each channel. Read only until the panel first runs; then each account's `tag` |
+| `catalog.avoid_artwork_hosts` | Image hosts a title takes its poster and backdrops from only when no other copy has them elsewhere, for hosts that serve images slowly or cut them off |
 | `catalog.guide_ids` | Which guide id a channel looks up, for channels whose provider sends none or a wrong one |
 | `ranking` | How much each account's record at that hour weighs on which copy plays first |
 

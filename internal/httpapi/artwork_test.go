@@ -372,3 +372,34 @@ func TestCORSCanBeLeftToTheProxyInFront(t *testing.T) {
 		t.Fatalf("headers = %v", header)
 	}
 }
+
+func TestDetailsTakeTheTitlesArtworkOverAHostToAvoid(t *testing.T) {
+	slow, other := testkit.NewPanel(t), testkit.NewPanel(t)
+	for panel, icon := range map[*testkit.Panel]string{slow: "https://slow.example/public/images/up", other: "https://image.tmdb.org/t/p/w600/up.jpg"} {
+		panel.SetList("get_vod_categories", `[{"category_id":"1","category_name":"Drama"}]`)
+		panel.SetList("get_vod_streams", fmt.Sprintf(`[{"name":"Up (2009)","stream_id":"10","category_id":"1","container_extension":"mp4","stream_icon":"%s"}]`, icon))
+	}
+	slow.SetList("get_vod_info", `{"info":{"plot":"a plot","movie_image":"https://slow.example/public/images/up","cover_big":"https://slow.example/big/up","backdrop_path":["https://slow.example/wide/up"]},"movie_data":{}}`)
+	cfg := testkit.Config(t, slow, other)
+	cfg.Catalog.AvoidArtworkHosts = []string{"slow.example"}
+	s := standFor(t, cfg)
+	s.sync()
+
+	movies := s.rows("get_vod_streams")
+	if len(movies) != 1 || movies[0]["stream_icon"] != "https://image.tmdb.org/t/p/w600/up.jpg" {
+		t.Fatalf("movies = %v", movies)
+	}
+	_, _, body := s.get(s.api("get_vod_info", "vod_id", id(movies[0]["stream_id"])))
+	var film struct {
+		Info map[string]any `json:"info"`
+	}
+	if err := json.Unmarshal(body, &film); err != nil {
+		t.Fatal(err)
+	}
+	if film.Info["movie_image"] != "https://image.tmdb.org/t/p/w600/up.jpg" || film.Info["cover_big"] != "https://image.tmdb.org/t/p/w600/up.jpg" {
+		t.Fatalf("details = %s", body)
+	}
+	if backdrops, _ := film.Info["backdrop_path"].([]any); len(backdrops) != 1 || backdrops[0] != "https://slow.example/wide/up" {
+		t.Fatalf("with no other backdrop the provider's stays: %s", body)
+	}
+}

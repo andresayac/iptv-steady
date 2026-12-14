@@ -48,11 +48,13 @@ type Details struct {
 	movies  *ttlcache.Cache[*movieEntry]
 	shows   *ttlcache.Cache[*seriesEntry]
 	warming sync.Map
+	// avoid are image hosts whose artwork gives way to the title's own, when that is elsewhere.
+	avoid []string
 }
 
-func newDetails(cfg config.Details, manager *catalog.Manager, pool *accounts.Pool) *Details {
+func newDetails(cfg config.Details, manager *catalog.Manager, pool *accounts.Pool, avoid []string) *Details {
 	return &Details{
-		cfg: cfg, catalog: manager, pool: pool,
+		cfg: cfg, catalog: manager, pool: pool, avoid: avoid,
 		movies: ttlcache.New[*movieEntry](cfg.CacheEntries),
 		shows:  ttlcache.New[*seriesEntry](cfg.CacheEntries),
 	}
@@ -76,7 +78,8 @@ func setIfEmpty(target map[string]any, key, value string) {
 	}
 }
 
-func fillInfo(info map[string]any, title *catalog.Title, coverKey string) {
+func (d *Details) fillInfo(info map[string]any, title *catalog.Title, coverKey string) {
+	d.preferTitleArt(info, title)
 	info["name"] = title.BareName()
 	setIfEmpty(info, "title", title.BareName())
 	setIfEmpty(info, coverKey, title.Icon)
@@ -88,6 +91,23 @@ func fillInfo(info map[string]any, title *catalog.Title, coverKey string) {
 	setIfEmpty(info, "youtube_trailer", title.Trailer)
 	setIfEmpty(info, "releasedate", title.ReleaseDate)
 	setIfEmpty(info, "releaseDate", title.ReleaseDate)
+}
+
+// preferTitleArt drops artwork the details have on a host to avoid when the title has its own elsewhere, so that the
+// title's takes its place.
+func (d *Details) preferTitleArt(info map[string]any, title *catalog.Title) {
+	if title.Icon != "" && !catalog.ArtAvoided(title.Icon, d.avoid) {
+		for _, key := range []string{"movie_image", "cover", "cover_big"} {
+			if address, ok := info[key].(string); ok && catalog.ArtAvoided(address, d.avoid) {
+				info[key] = title.Icon
+			}
+		}
+	}
+	if backdrops, ok := info["backdrop_path"].([]any); ok && len(title.Backdrop) > 0 && !catalog.ArtAvoided(title.Backdrop[0], d.avoid) {
+		if !slices.ContainsFunc(backdrops, func(b any) bool { address, _ := b.(string); return !catalog.ArtAvoided(address, d.avoid) }) {
+			info["backdrop_path"] = title.Backdrop
+		}
+	}
 }
 
 func text(value any) string {
@@ -117,7 +137,7 @@ func (d *Details) movieEntry(ctx context.Context, title *catalog.Title) *movieEn
 		return cached
 	}
 	info := d.fetchMovieInfo(ctx, title)
-	fillInfo(info, title, "movie_image")
+	d.fillInfo(info, title, "movie_image")
 	entry := newMovieEntry(info)
 	d.movies.Set(key, entry, d.cfg.VODTTL)
 	return entry
@@ -364,7 +384,7 @@ func (d *Details) assemble(title *catalog.Title, slots map[[2]int]*episodeSlot, 
 		slot.data["episode_num"] = slot.number
 		slot.data["direct_source"] = ""
 	}
-	fillInfo(info, title, "cover")
+	d.fillInfo(info, title, "cover")
 	return entry
 }
 
