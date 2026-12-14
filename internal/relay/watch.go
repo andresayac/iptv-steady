@@ -63,6 +63,8 @@ type watch struct {
 	total  atomic.Int64
 	// describe adds what the request's own kind knows: its account, read-ahead or audience.
 	describe func(*Watch)
+	// note is what the request asked for, as its watched event tells. Only the request's own goroutine uses it.
+	note string
 }
 
 type watching struct {
@@ -93,7 +95,10 @@ func (e *Engine) endWatch(w *watch, account string) {
 	delete(e.watching.open, w.id)
 	e.watching.mu.Unlock()
 	if sent := w.sent.Load(); sent > 0 {
-		w.record(events.Event{Kind: events.Watched, Account: account, Bytes: sent, DurationMS: time.Since(w.since).Milliseconds()})
+		w.record(events.Event{
+			Kind: events.Watched, Account: account, Bytes: sent, DurationMS: time.Since(w.since).Milliseconds(),
+			Position: max(w.offset.Load(), 0), Detail: w.note,
+		})
 	}
 }
 

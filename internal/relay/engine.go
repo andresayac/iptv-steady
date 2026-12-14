@@ -74,6 +74,8 @@ type Engine struct {
 	watching watching
 	// sealer hides the provider addresses that relayed HLS playlists list.
 	sealer sealer
+	// kept holds the movie sessions waiting for their player's next request.
+	kept keptFiles
 }
 
 // NewEngine takes a nil ranker to keep the catalog's order: quality first, then accounts as configured.

@@ -95,6 +95,11 @@ file:
   recovery_budget: 45s
   progress_bytes: 2MiB
   park_after: 60s
+  # Players read a film in many requests, closing one and opening the next a few seconds later. The provider connection
+  # stays open this long after a request ends, still reading ahead, and the player's next request for the same title
+  # plays on from it when it asks for a byte the connection holds or delivered just before. Another stream that needs
+  # the account's place takes it first. Zero closes the connection with the request.
+  linger: 15s
   client_idle_timeout: 30m
   tail_check: 64KiB
   sticky_ttl: 8h

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -19,17 +20,35 @@ import (
 const (
 	waitingToStart    = "waiting for the first data"
 	waitingToContinue = "waiting for more data"
+	// keptBehind is how much of what it delivered a session holds on to while it waits for the player's next request.
+	// A player that closes a request loses what was still on its way, and asks for it again.
+	keptBehind = 8 << 20
+	// noteLimit bounds what a request's watched event repeats of the range it asked for.
+	noteLimit = 64
 )
 
-// fileSession serves one HTTP request for a movie or an episode. After start, its state belongs to the pump goroutine, except what the viewer side reads: queue, arrived, answered, firstByte and serving.
+// fileSession is one provider stream of a movie or an episode, read ahead for its viewer, serving one request at a time.
+// With file.linger it outlives the request that opened it: it stays open, still reading ahead, and the player's next
+// request for the same title plays on from it when it asks for a byte the session holds. After start, its state belongs
+// to the pump goroutine, except what the viewer side reads: queue, serving and watch, and what start set for good:
+// contentType, end and total.
 type fileSession struct {
 	playback
-	want      byteRange
-	queue     *queue
-	arrived   time.Time
-	answered  time.Time
-	firstByte int64
-	serving   atomic.Pointer[Source]
+	// want is the range the request that opened the session asked for.
+	want     byteRange
+	queue    *queue
+	arrived  time.Time
+	answered time.Time
+	serving  atomic.Pointer[Source]
+	// watch is the request the session serves, nil while it waits for the next one.
+	watch atomic.Pointer[watch]
+	// life ends with the session: its pump stops and its connection closes.
+	life   context.Context
+	stop   context.CancelFunc
+	pumped chan struct{}
+	key    string
+	// idle closes the session when no request takes it in time. The engine's kept.mu guards it.
+	idle *time.Timer
 
 	source      Source
 	contentType string
@@ -46,49 +65,125 @@ type fileSession struct {
 	replacedAt    time.Time
 	// speed is what the last connection sent while the proxy only waited on it, zero when too short to tell.
 	speed int64
+}
+
+// fileRequest is one viewer request for a movie or an episode.
+type fileRequest struct {
+	want    byteRange
+	arrived time.Time
+	// answered is when the account that answered was asked: the rest of the wait went on accounts that failed before it.
+	answered time.Time
+	first    int64
+	// last is the last byte the request receives, -1 for the end of the file.
+	last int64
+	// kept is set when a session kept from an earlier request serves it.
+	kept  bool
 	watch *watch
 }
 
 func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, viewer Viewer, media Media) {
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	s := &fileSession{
-		playback:     playback{engine: e, viewer: viewer, media: media},
-		want:         parseRange(r.Header.Get("Range")),
-		queue:        newQueue(int64(e.file.ReadAhead)),
-		arrived:      time.Now(),
-		notIdentical: map[Source]bool{},
-		gauge:        reserveGauge{cfg: e.file.Reserve, window: e.file.SlowWindow},
+	request := &fileRequest{want: parseRange(r.Header.Get("Range")), arrived: time.Now()}
+	s := e.takeKept(viewer, media, request.want)
+	if s != nil {
+		request.kept, request.answered = true, request.arrived
+	} else {
+		s = e.newFileSession(viewer, media, request)
 	}
-	s.watch = e.startWatch(s.playback, func(out *Watch) {
+	request.watch = e.startWatch(playback{engine: e, viewer: viewer, media: media}, func(out *Watch) {
 		out.Account, out.Buffered = s.servingAccount(), s.queue.buffered()
 	})
-	defer func() { e.endWatch(s.watch, s.servingAccount()) }()
-	up, err := s.start(ctx)
-	if err != nil {
-		s.refuse(ctx, w, err)
-		return
+	request.watch.note = requestNote(r.Header.Get("Range"), request.kept)
+	defer func() { e.endWatch(request.watch, s.servingAccount()) }()
+	if !request.kept {
+		up, err := s.open(r.Context())
+		if err != nil {
+			s.stop()
+			s.refuse(r.Context(), w, err)
+			return
+		}
+		s.adopt(up)
+		request.answered = s.answered
+		if r.Method == http.MethodHead && e.file.Linger <= 0 {
+			up.close()
+			s.stop()
+			s.attach(request)
+			s.writeHeaders(w, request)
+			return
+		}
+		go s.run(up)
 	}
-	s.writeHeaders(w)
-	if r.Method == http.MethodHead {
-		up.close()
-		return
-	}
-	pumped := make(chan struct{})
-	go func() {
-		defer close(pumped)
-		s.pump(ctx, up)
-	}()
-	failed := s.deliver(ctx, w)
-	cancel()
-	<-pumped
+	s.attach(request)
+	s.writeHeaders(w, request)
+	failed := r.Method != http.MethodHead && s.deliver(r.Context(), w, request)
+	e.release(s, request)
 	if failed {
 		panic(http.ErrAbortHandler)
 	}
 }
 
+func (e *Engine) newFileSession(viewer Viewer, media Media, request *fileRequest) *fileSession {
+	var keep int64
+	if e.file.Linger > 0 {
+		keep = keptBehind
+	}
+	life, stop := context.WithCancel(context.Background())
+	return &fileSession{
+		playback:     playback{engine: e, viewer: viewer, media: media},
+		want:         request.want,
+		queue:        newQueue(int64(e.file.ReadAhead), keep),
+		arrived:      request.arrived,
+		life:         life,
+		stop:         stop,
+		pumped:       make(chan struct{}),
+		key:          keptKey(viewer, media),
+		notIdentical: map[Source]bool{},
+		gauge:        reserveGauge{cfg: e.file.Reserve, window: e.file.SlowWindow},
+	}
+}
+
+// requestNote is what a request asked for, and whether a kept session served it, as its watched event tells.
+func requestNote(header string, kept bool) string {
+	note := strings.TrimSpace(header)
+	if len(note) > noteLimit {
+		note = note[:noteLimit]
+	}
+	if note == "" {
+		note = "the whole file"
+	}
+	if kept {
+		note += ", on a kept connection"
+	}
+	return note
+}
+
 func (s *fileSession) bindingKey() string {
 	return fmt.Sprintf("%s|%s|%d", s.viewer.User, s.media.Kind, s.media.TitleID)
+}
+
+// open starts the session at the first byte its request asks for. Its connections belong to the session, so that they
+// can outlive the request, but a request that ends before one answers ends the session.
+func (s *fileSession) open(request context.Context) (*upstream, error) {
+	abort := context.AfterFunc(request, s.stop)
+	up, err := s.start(s.life)
+	if !abort() {
+		if err == nil {
+			up.close()
+		}
+		return nil, request.Err()
+	}
+	return up, err
+}
+
+// run reads the provider into the read-ahead until the session ends.
+func (s *fileSession) run(up *upstream) {
+	defer close(s.pumped)
+	s.pump(s.life, up)
+}
+
+// close ends the session and waits for its pump to let go of its connection.
+func (s *fileSession) close() {
+	s.stop()
+	<-s.pumped
 }
 
 func (s *fileSession) start(ctx context.Context) (*upstream, error) {
@@ -130,9 +225,14 @@ func (s *fileSession) start(ctx context.Context) (*upstream, error) {
 }
 
 func (s *fileSession) firstRequest(source Source) openRequest {
+	header := s.want.header()
+	if s.engine.file.Linger > 0 && s.want.present && s.want.suffix == 0 {
+		// A session that outlives its request reads on past the end the player asked for, for the player's next request.
+		header = rangeHeader(s.want.start, -1)
+	}
 	return openRequest{
 		kind: s.media.Kind, source: source, extension: source.Extension,
-		rangeHeader: s.want.header(), offset: s.want.start, suffix: s.want.suffix > 0,
+		rangeHeader: header, offset: s.want.start, suffix: s.want.suffix > 0,
 		timeout: s.engine.file.OpenTimeout, bufferSize: int(s.engine.file.ChunkSize),
 	}
 }
@@ -153,17 +253,55 @@ func (s *fileSession) servingAccount() string {
 }
 
 func (s *fileSession) adopt(up *upstream) {
-	s.source, s.contentType = up.source, up.contentType
+	s.source, s.contentType = up.source, contentTypeOf(up)
 	s.position, s.end, s.total = up.start, up.end, up.total
-	s.firstByte = up.start
-	s.watch.offset.Store(up.start)
-	s.watch.total.Store(up.total)
-	s.gauge.bitrate = filmBitrate(s.total, s.media.Length)
-	s.serving.Store(&up.source)
-	if s.want.end >= 0 && (s.end < 0 || s.want.end < s.end) {
+	if s.engine.file.Linger <= 0 && s.want.end >= 0 && (s.end < 0 || s.want.end < s.end) {
+		// Nothing reads past the end the request asked for when the session ends with it.
 		s.end = s.want.end
 	}
+	s.queue.begin(up.start)
+	s.gauge.bitrate = filmBitrate(s.total, s.media.Length)
+	s.serving.Store(&up.source)
 	s.engine.bindings.Set(s.bindingKey(), binding{up.source, up.total}, s.engine.file.StickyTTL)
+}
+
+// attach makes the session serve a request, from the queue's next byte to the last byte the request asks for.
+func (s *fileSession) attach(request *fileRequest) {
+	request.first, request.last = s.queue.next(), s.end
+	if want := request.want; want.end >= 0 && (request.last < 0 || want.end < request.last) {
+		request.last = want.end
+	}
+	request.watch.offset.Store(request.first)
+	request.watch.total.Store(s.total)
+	s.watch.Store(request.watch)
+}
+
+// offsetOf is the first byte a request asks for, and false when the session cannot tell it or the file has no such byte.
+func (s *fileSession) offsetOf(want byteRange) (int64, bool) {
+	switch {
+	case !want.present:
+		return 0, true
+	case want.suffix > 0:
+		return max(s.total-want.suffix, 0), s.total >= 0
+	}
+	return want.start, s.total < 0 || want.start < s.total
+}
+
+// release ends a request. With file.linger the session waits for the player's next request, unless its stream failed.
+func (e *Engine) release(s *fileSession, request *fileRequest) {
+	s.watch.CompareAndSwap(request.watch, nil)
+	if e.file.Linger <= 0 || s.queue.failed() {
+		s.close()
+		return
+	}
+	e.keep(s)
+}
+
+// setState shows what the session does on the request it serves, if any.
+func (s *fileSession) setState(state int32) {
+	if w := s.watch.Load(); w != nil {
+		w.state.Store(state)
+	}
 }
 
 func (s *fileSession) refuse(ctx context.Context, w http.ResponseWriter, err error) {
@@ -177,39 +315,44 @@ func (s *fileSession) refuse(ctx context.Context, w http.ResponseWriter, err err
 	}
 }
 
-func (s *fileSession) writeHeaders(w http.ResponseWriter) {
+func (s *fileSession) writeHeaders(w http.ResponseWriter, request *fileRequest) {
 	header := w.Header()
-	header.Set("Content-Type", s.resolvedContentType())
+	header.Set("Content-Type", s.contentType)
 	header.Set("Accept-Ranges", "bytes")
 	header.Set("Cache-Control", "no-store")
-	if s.end >= 0 {
-		header.Set("Content-Length", strconv.FormatInt(s.end-s.position+1, 10))
+	if request.last >= 0 {
+		header.Set("Content-Length", strconv.FormatInt(request.last-request.first+1, 10))
 	}
 	status := http.StatusOK
-	if s.want.present && s.total >= 0 {
-		header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", s.position, s.end, s.total))
+	if request.want.present && s.total >= 0 {
+		header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", request.first, request.last, s.total))
 		status = http.StatusPartialContent
 	}
 	w.WriteHeader(status)
 }
 
-func (s *fileSession) resolvedContentType() string {
-	if s.contentType != "" {
-		return s.contentType
+func contentTypeOf(up *upstream) string {
+	if up.contentType != "" {
+		return up.contentType
 	}
-	if guessed := mime.TypeByExtension("." + s.source.Extension); guessed != "" {
+	if guessed := mime.TypeByExtension("." + up.source.Extension); guessed != "" {
 		return guessed
 	}
 	return "application/octet-stream"
 }
 
-// deliver writes buffered data to the viewer and reports whether the stream ended in failure.
-func (s *fileSession) deliver(ctx context.Context, w http.ResponseWriter) bool {
+// deliver writes buffered data to the viewer up to the request's last byte, and reports whether the stream ended in
+// failure.
+func (s *fileSession) deliver(ctx context.Context, w http.ResponseWriter, request *fileRequest) bool {
 	controller := http.NewResponseController(w)
-	waiting, offset, activity := s.arrived, s.firstByte, waitingToStart
-	for {
-		chunk, err := s.queue.pop(ctx)
-		s.noteWait(time.Since(waiting), offset, activity)
+	waiting, offset, activity := request.arrived, request.first, waitingToStart
+	for request.last < 0 || offset <= request.last {
+		var most int64
+		if request.last >= 0 {
+			most = request.last - offset + 1
+		}
+		chunk, err := s.queue.pop(ctx, most)
+		s.noteWait(request, time.Since(waiting), offset, activity)
 		if errors.Is(err, io.EOF) {
 			return false
 		}
@@ -221,23 +364,25 @@ func (s *fileSession) deliver(ctx context.Context, w http.ResponseWriter) bool {
 			return false
 		}
 		_ = controller.Flush()
-		s.watch.sent.Add(int64(len(chunk)))
-		s.watch.state.CompareAndSwap(stateStarting, statePlaying)
-		if activity == waitingToStart && s.firstByte == 0 {
-			s.record(events.Event{Kind: events.Started, Account: s.serving.Load().Account, DowntimeMS: max(time.Since(s.arrived).Milliseconds(), 1)})
+		request.watch.sent.Add(int64(len(chunk)))
+		request.watch.state.CompareAndSwap(stateStarting, statePlaying)
+		// A request a kept session serves goes on with a start already timed.
+		if activity == waitingToStart && request.first == 0 && !request.kept {
+			s.record(events.Event{Kind: events.Started, Account: s.serving.Load().Account, DowntimeMS: max(time.Since(request.arrived).Milliseconds(), 1)})
 		}
 		waiting, offset, activity = time.Now(), offset+int64(len(chunk)), waitingToContinue
 	}
+	return false
 }
 
-func (s *fileSession) noteWait(waited time.Duration, offset int64, activity string) {
+func (s *fileSession) noteWait(request *fileRequest, waited time.Duration, offset int64, activity string) {
 	if waited < s.engine.file.StarvedAfter {
 		return
 	}
 	event := events.Event{Kind: events.Starved, Account: s.serving.Load().Account, Position: offset, DowntimeMS: waited.Milliseconds(), Detail: activity}
 	if activity == waitingToStart {
 		// Never zero, so that readers can tell it was measured.
-		event.OpenMS = max((waited - s.answered.Sub(s.arrived)).Milliseconds(), 1)
+		event.OpenMS = max((waited - request.answered.Sub(request.arrived)).Milliseconds(), 1)
 	}
 	s.record(event)
 }
@@ -438,7 +583,7 @@ func eventKindOf(cause error) events.Kind {
 // recover reopens the stream at the exact next byte: first on the same copy, then on any copy proven to be the same file.
 func (s *fileSession) recover(ctx context.Context, cause error) (*upstream, error) {
 	cfg := s.engine.file
-	s.watch.state.Store(stateRecovering)
+	s.setState(stateRecovering)
 	s.record(events.Event{Kind: eventKindOf(cause), Account: s.source.Account, Position: s.position, Buffered: s.queue.buffered(), Detail: cause.Error()})
 	if errors.Is(cause, errParked) && s.queue.waitRoom(ctx, 0) != roomAvailable {
 		return nil, ctx.Err()
@@ -553,7 +698,7 @@ func (s *fileSession) verifyTail(up *upstream, timeout time.Duration) error {
 }
 
 func (s *fileSession) resumed(up *upstream, cause error, began time.Time) {
-	s.watch.state.Store(statePlaying)
+	s.setState(statePlaying)
 	if up.source != s.source {
 		s.record(events.Event{Kind: events.SwitchedCopy, Account: up.source.Account, Position: s.position, Detail: "from " + s.source.Account})
 		s.source, s.attempts = up.source, 0

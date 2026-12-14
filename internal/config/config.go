@@ -114,6 +114,9 @@ type File struct {
 	StickyTTL         time.Duration   `yaml:"sticky_ttl"`
 	DeadLinkTTL       time.Duration   `yaml:"dead_link_ttl"`
 	CacheEntries      int             `yaml:"cache_entries"`
+	// Linger keeps a movie's provider connection open this long after the player's request ends, still reading ahead,
+	// for the player's next request for the same title. Zero closes it with the request.
+	Linger time.Duration `yaml:"linger"`
 }
 
 // Reserve adapts the reaction to a provider to the seconds of video already waiting for the viewer.
@@ -372,6 +375,7 @@ func (c *Config) Validate() error {
 	p.require(reserve.Empty < reserve.Low && reserve.Low < reserve.Full, "file.reserve needs empty < low < full")
 	p.require(reserve.MinSupply > 0 && reserve.MinSupply <= 1, "file.reserve.min_supply must be above 0 and at most 1")
 	p.require(c.File.RaceAfter >= 0, "file.race_after must not be negative")
+	p.require(c.File.Linger >= 0, "file.linger must not be negative")
 	p.require(reserve.HedgeAfter >= 0, "file.reserve.hedge_after must not be negative")
 	p.require(c.Upstream.BusyWait >= 0, "upstream.busy_wait must not be negative")
 	p.require(c.Live.Linger >= 0 && c.Live.Backlog >= 0, "live.linger and live.backlog must not be negative")

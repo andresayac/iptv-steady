@@ -405,9 +405,10 @@ func (c *channel) broadcast(chunk []byte) {
 	}
 }
 
-// releaseIdle closes the channels nobody watches that hold one of an account's places, so that another stream can
-// have it, and waits a moment for them to let go.
+// releaseIdle closes what holds one of an account's places for nobody: channels nobody watches, and movie sessions
+// waiting for their player's next request. Another stream can then have the place; it waits a moment for them to let go.
 func (e *Engine) releaseIdle(account string) {
+	sessions := e.unkeepAll(account)
 	var closing []*channel
 	e.channels.mu.Lock()
 	for _, c := range e.channels.open {
@@ -420,6 +421,14 @@ func (e *Engine) releaseIdle(account string) {
 	e.channels.mu.Unlock()
 	timeout := time.NewTimer(releaseWait)
 	defer timeout.Stop()
+	for _, s := range sessions {
+		s.stop()
+		select {
+		case <-s.pumped:
+		case <-timeout.C:
+			return
+		}
+	}
 	for _, c := range closing {
 		c.cancel()
 		select {
