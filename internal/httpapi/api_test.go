@@ -330,6 +330,28 @@ func TestMovieDetailsUseProxyIdentifiers(t *testing.T) {
 	}
 }
 
+func TestMovieDetailsTakeTheRunningTimeFromAnotherCopy(t *testing.T) {
+	described, _ := libraryPanel(t, "10", testkit.Content(1024))
+	described.SetList("get_vod_info", `{"info":{"plot":"a plot"}}`)
+	timed, _ := libraryPanel(t, "20", testkit.Content(1024))
+	timed.SetList("get_vod_info", `{"info":{"duration_secs":6420}}`)
+	s := newStand(t, described, timed)
+	s.sync()
+	movie := id(s.rows("get_vod_streams")[0]["stream_id"])
+
+	_, _, body := s.get(s.api("get_vod_info", "vod_id", movie))
+
+	var details struct {
+		Info map[string]any `json:"info"`
+	}
+	if err := json.Unmarshal(body, &details); err != nil {
+		t.Fatal(err)
+	}
+	if details.Info["plot"] != "a plot" || details.Info["duration"] != "01:47:00" || details.Info["duration_secs"] != 6420.0 {
+		t.Fatalf("the synopsis should come with the other copy's running time: %s", body)
+	}
+}
+
 func seriesPanel(t *testing.T, seriesID string, info string) *testkit.Panel {
 	t.Helper()
 	panel := testkit.NewPanel(t)

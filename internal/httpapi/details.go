@@ -137,32 +137,54 @@ func (d *Details) warm(title *catalog.Title) {
 	}()
 }
 
-// fetchMovieInfo prefers a copy that has a synopsis and keeps the first answer as a last resort.
+// fetchMovieInfo prefers a copy that has a synopsis and keeps the first answer as a last resort. When the answer kept
+// has no running time, it takes another copy's: some providers never give one, and the proxy needs it to know how much
+// a film needs from a provider every second.
 func (d *Details) fetchMovieInfo(ctx context.Context, title *catalog.Title) map[string]any {
-	info := map[string]any{}
+	var info map[string]any
+	var length time.Duration
 	for _, version := range title.Copies {
-		var answer struct {
-			Info json.RawMessage `json:"info"`
-		}
-		attempt, cancel := context.WithTimeout(ctx, d.cfg.VODTimeout)
-		err := d.pool.Get(version.Account).Client.Get(attempt, "get_vod_info", url.Values{"vod_id": {version.ID}}, &answer)
-		cancel()
-		if err != nil {
-			slog.Debug("movie details failed", "error", err)
+		parsed := d.askMovieInfo(ctx, version)
+		if parsed == nil {
 			continue
 		}
-		var parsed map[string]any
-		if json.Unmarshal(answer.Info, &parsed) != nil || len(parsed) == 0 {
-			continue
-		}
-		if len(info) == 0 {
+		if info == nil || text(info["plot"]) == "" && text(parsed["plot"]) != "" {
 			info = parsed
 		}
-		if text(parsed["plot"]) != "" {
-			return parsed
+		if length == 0 {
+			length = xtream.Info(parsed).RunningTime()
+		}
+		if text(info["plot"]) != "" && length > 0 {
+			break
 		}
 	}
+	if info == nil {
+		return map[string]any{}
+	}
+	if xtream.Info(info).RunningTime() == 0 && length > 0 {
+		info["duration_secs"] = int64(length.Seconds())
+		info["duration"] = fmt.Sprintf("%02d:%02d:%02d", int(length.Hours()), int(length.Minutes())%60, int(length.Seconds())%60)
+	}
 	return info
+}
+
+// askMovieInfo is one copy's "info", nil when its provider fails or gives none.
+func (d *Details) askMovieInfo(ctx context.Context, version catalog.Copy) map[string]any {
+	var answer struct {
+		Info json.RawMessage `json:"info"`
+	}
+	attempt, cancel := context.WithTimeout(ctx, d.cfg.VODTimeout)
+	err := d.pool.Get(version.Account).Client.Get(attempt, "get_vod_info", url.Values{"vod_id": {version.ID}}, &answer)
+	cancel()
+	if err != nil {
+		slog.Debug("movie details failed", "error", err)
+		return nil
+	}
+	var parsed map[string]any
+	if json.Unmarshal(answer.Info, &parsed) != nil || len(parsed) == 0 {
+		return nil
+	}
+	return parsed
 }
 
 type parsedEpisode struct {
