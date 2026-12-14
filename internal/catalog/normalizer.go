@@ -18,6 +18,7 @@ import (
 var (
 	parenGroup = regexp.MustCompile(`\(([^)]*)\)`)
 	leadingTag = regexp.MustCompile(`^\s*([\p{L}\p{N}]+)\s*[-|:]\s*`)
+	plusSign   = regexp.MustCompile(`([\p{L}\p{N}])\s*\+([^\p{L}\p{N}]|$)`)
 	yearValue  = regexp.MustCompile(`\b(\d{4})\b`)
 )
 

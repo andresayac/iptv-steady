@@ -687,3 +687,49 @@ func TestAMoveByNameNeedsAValidPatternAndACategory(t *testing.T) {
 		}
 	}
 }
+
+func TestWinSportsAndWinSportsPlusStayApart(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+
+	section := builder.Build([]Source{colombianChannels("a", "10", "WIN SPORTS HD", "WIN SPORTS+ HD", "Win Sports +", "A+E", "Cine +18", "Cine 18")}).Section(xtream.Live)
+
+	copies := map[string]int{}
+	for _, title := range section.Titles {
+		copies[title.Name] = len(title.Copies)
+	}
+	if want := map[string]int{"WIN SPORTS HD": 1, "WIN SPORTS+ HD": 2, "A+E": 1, "Cine +18": 2}; !maps.Equal(copies, want) {
+		t.Fatalf("channels and their copies = %v, want %v", copies, want)
+	}
+}
+
+func TestChannelsKeepTheirNumbersOnceAPlusCounts(t *testing.T) {
+	for name, perAccount := range map[string]bool{"joined": false, "per account": true} {
+		t.Run(name, func(t *testing.T) {
+			builder, _ := newTestBuilder(t, func(cfg *config.Catalog) { cfg.Merge.LivePerAccount = perAccount })
+			// Before a + counted, "WIN SPORTS+ HD Latino" had the key of "WIN SPORTS HD", "AMC+" that of "AMC",
+			// "DSPORTS +" that of "DSPORTS" and "ESPN+" that of "ESPN". The Latino copies score better, so they played
+			// first; of copies that score the same, the one listed first played first.
+			before := channelNumbers(builder.Build([]Source{colombianChannels("a", "10",
+				"WIN SPORTS HD", "WIN SPORTS HD Latino", "AMC Latino", "AMC", "DSPORTS", "DSPORTS", "ESPN")}).Section(xtream.Live))
+			now := []Source{colombianChannels("a", "10",
+				"WIN SPORTS HD", "WIN SPORTS+ HD Latino", "AMC Latino", "AMC+", "DSPORTS +", "DSPORTS", "ESPN+")}
+
+			after := channelNumbers(builder.Build(now).Section(xtream.Live))
+
+			kept := map[string]string{"WIN SPORTS+ HD Latino": "WIN SPORTS HD Latino", "AMC Latino": "AMC Latino", "DSPORTS +": "DSPORTS", "ESPN+": "ESPN"}
+			for channel, was := range kept {
+				if after[channel] != before[was] {
+					t.Fatalf("numbers before %v, after %v: %q should keep the number of %q", before, after, channel, was)
+				}
+			}
+			for _, channel := range []string{"WIN SPORTS HD", "AMC+", "DSPORTS"} {
+				if number := after[channel]; number == 0 || slices.Contains(slices.Collect(maps.Values(before)), number) {
+					t.Fatalf("numbers before %v, after %v: %q should get a new number", before, after, channel)
+				}
+			}
+			if again := channelNumbers(builder.Build(now).Section(xtream.Live)); !maps.Equal(again, after) {
+				t.Fatalf("numbers moved on the next build: %v, then %v", after, again)
+			}
+		})
+	}
+}

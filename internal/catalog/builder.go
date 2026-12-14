@@ -72,12 +72,16 @@ func (b *Builder) Build(sources []Source) *Catalog {
 type row struct {
 	account  string
 	priority int
-	stream   *xtream.Stream
-	id       string
-	name     string
-	key      string
-	year     int
-	poster   string
+	// order is the row's place in the accounts' lists, which settles ties between copies.
+	order  int
+	stream *xtream.Stream
+	id     string
+	name   string
+	key    string
+	year   int
+	// formerKey is the key a channel had before a + in its name counted, when that differs.
+	formerKey string
+	poster    string
 
 	categoryOrigin   string
 	categoryKey      string
@@ -92,6 +96,8 @@ type row struct {
 type group struct {
 	keys []string
 	rows []*row
+	// inherits is set when the group takes a number it had before channels split or a + counted.
+	inherits bool
 }
 
 type categoryTally struct {
@@ -110,19 +116,35 @@ func (b *Builder) section(kind xtream.Kind, sources []Source) *Section {
 	rows := b.collect(kind, sources, &stats)
 	section := &Section{Kind: kind, slim: b.cfg.SlimLists}
 	categories := map[string]*categoryTally{}
-	used := map[int64]bool{}
-	for _, g := range b.group(kind, rows, &stats) {
+	groups := b.group(kind, rows, &stats)
+	numbers := b.number(groups)
+	for i, g := range groups {
 		if !g.visible() {
 			stats.BlockedRows += len(g.rows)
 			continue
 		}
-		section.Titles = append(section.Titles, b.title(kind, g, used, categories, &stats))
+		section.Titles = append(section.Titles, b.title(kind, g, numbers[i], categories, &stats))
 	}
 	section.Categories = b.orderCategories(kind, categories)
 	section.Stats = stats
 	sortByAdded(section.Titles)
 	section.prepare()
 	return section
+}
+
+// number gives each visible group its ID. Channels inheriting a number go first, so the channel they take it from
+// cannot keep it.
+func (b *Builder) number(groups []group) []int64 {
+	used := map[int64]bool{}
+	numbers := make([]int64, len(groups))
+	for _, inheriting := range []bool{true, false} {
+		for i, g := range groups {
+			if g.inherits == inheriting && g.visible() {
+				numbers[i] = b.ids.GroupID(g.keys, used)
+			}
+		}
+	}
+	return numbers
 }
 
 func (g group) visible() bool {
@@ -182,6 +204,7 @@ func (b *Builder) collect(kind xtream.Kind, sources []Source, stats *Stats) []*r
 			r := b.row(kind, source.Account, priority, &streams[i], names, stats)
 			if r != nil {
 				accountStats.Rows++
+				r.order = len(rows)
 				rows = append(rows, r)
 			}
 		}
@@ -207,9 +230,16 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 	case r.hidden:
 		stats.HiddenCategories[category]++
 	}
+	unnamed := "#" + account + "|" + id
 	r.key, r.year = b.names.parse(name, string(stream.Year), stream.Release())
-	if r.key == "" {
-		r.key = "#" + account + "|" + id
+	r.key = cmp.Or(r.key, unnamed)
+	// "Win Sports+" is another channel than "Win Sports", so a + after a word counts as the word "plus".
+	if kind == xtream.Live && strings.Contains(name, "+") {
+		if plus := plusSign.ReplaceAllString(name, "$1 plus$2"); plus != name {
+			r.formerKey = r.key
+			r.key, r.year = b.names.parse(plus, string(stream.Year), stream.Release())
+			r.key = cmp.Or(r.key, unnamed)
+		}
 	}
 	r.poster = b.names.posterKey(stream.Artwork(kind))
 	r.categoryOrigin = b.categories[kind].origin(category)
@@ -238,8 +268,7 @@ func (b *Builder) identity(kind xtream.Kind, r *row, category string) string {
 	case !b.merges(kind):
 		return fmt.Sprintf("%s|%s|%s", kind, r.account, r.id)
 	case kind == xtream.Live && b.cfg.Merge.LivePerAccount:
-		// "@" keeps these keys apart from joined channels' keys, whose category may contain "|".
-		return fmt.Sprintf("%s@%s|%s|%s", kind, r.account, category, r.key)
+		return accountChannel(r.account, category, r.key)
 	case kind == xtream.Live:
 		return joinedChannel(category, r.key)
 	}
@@ -250,12 +279,33 @@ func joinedChannel(category, key string) string {
 	return fmt.Sprintf("%s|%s|%s", xtream.Live, category, key)
 }
 
-// playsBefore orders a title's copies: the best score first, then the order of accounts.
-func playsBefore(x, y *row) int {
-	if order := cmp.Compare(y.score, x.score); order != 0 {
-		return order
+// accountChannel's "@" keeps its keys apart from joined channels' keys, whose category may contain "|".
+func accountChannel(account, category, key string) string {
+	return fmt.Sprintf("%s@%s|%s|%s", xtream.Live, account, category, key)
+}
+
+// formerIdentity is the identity a channel's row had before a + counted.
+func (b *Builder) formerIdentity(r *row) string {
+	former := *r
+	former.key = cmp.Or(r.formerKey, r.key)
+	return b.identity(xtream.Live, &former, r.categoryOrigin)
+}
+
+// formerIdentities are the identities a channel's row had before channels split by account or a + counted.
+func (b *Builder) formerIdentities(r *row) []string {
+	identities := []string{joinedChannel(r.categoryOrigin, r.key)}
+	if r.formerKey != "" {
+		identities = append(identities, joinedChannel(r.categoryOrigin, r.formerKey))
+		if b.cfg.Merge.LivePerAccount {
+			identities = append(identities, accountChannel(r.account, r.categoryOrigin, r.formerKey))
+		}
 	}
-	return cmp.Compare(x.priority, y.priority)
+	return identities
+}
+
+// playsBefore orders a title's copies: the best score first, then the order of accounts and of their lists.
+func playsBefore(x, y *row) int {
+	return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(x.priority, y.priority), cmp.Compare(x.order, y.order))
 }
 
 // group processes keys in sorted order so assigned IDs never depend on map iteration.
@@ -290,15 +340,17 @@ func (b *Builder) group(kind xtream.Kind, rows []*row, stats *Stats) []group {
 		groups = append(groups, g)
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].keys[0] < groups[j].keys[0] })
-	if kind == xtream.Live && b.merges(kind) && b.cfg.Merge.LivePerAccount {
+	if kind == xtream.Live && b.merges(kind) {
 		b.inherit(groups)
 	}
 	return groups
 }
 
-// inherit lets channels split by account keep the number of the channel that joined them. The account whose copy
-// played first takes it, unless a channel of another account already holds it; the rest get new numbers. Only
-// channels seen for the first time inherit, so the numbers settle after one build and survive accounts coming and going.
+// inherit lets channels keep the number they had before they split by account or a + in their names counted. Of the
+// channels that shared a number, the one whose copy plays first takes it, unless another channel holds it. When a +
+// splits a channel, the copy that played first decides, so "Win Sports+" keeps its number even though the copies of
+// "Win Sports" still hold it. The rest get new numbers. Only channels seen for the first time inherit, so numbers
+// settle after one build and survive accounts coming and going.
 func (b *Builder) inherit(groups []group) {
 	held := map[int64]bool{}
 	fresh := make([]bool, len(groups))
@@ -311,6 +363,21 @@ func (b *Builder) inherit(groups []group) {
 			}
 		}
 	}
+	type place struct {
+		group int
+		row   *row
+	}
+	// played holds, for each number, the copy that played first among those it covered before a + counted.
+	played := map[int64]place{}
+	for i, g := range groups {
+		for _, r := range g.rows {
+			if id, found := b.ids.Lookup(b.formerIdentity(r)); found {
+				if first, seen := played[id]; !seen || playsBefore(r, first.row) < 0 {
+					played[id] = place{i, r}
+				}
+			}
+		}
+	}
 	heirs := map[string]int{}
 	leads := make([]*row, len(groups))
 	for i, g := range groups {
@@ -319,17 +386,21 @@ func (b *Builder) inherit(groups []group) {
 		}
 		leads[i] = slices.MinFunc(g.rows, playsBefore)
 		for _, r := range g.rows {
-			joined := joinedChannel(r.categoryOrigin, r.key)
-			if id, found := b.ids.Lookup(joined); !found || held[id] {
-				continue
-			}
-			if heir, found := heirs[joined]; !found || playsBefore(leads[i], leads[heir]) < 0 {
-				heirs[joined] = i
+			for _, former := range b.formerIdentities(r) {
+				id, found := b.ids.Lookup(former)
+				first, decided := played[id]
+				if !found || held[id] && (!decided || first.group != i) {
+					continue
+				}
+				if heir, found := heirs[former]; !found || playsBefore(leads[i], leads[heir]) < 0 {
+					heirs[former] = i
+				}
 			}
 		}
 	}
-	for _, joined := range slices.Sorted(maps.Keys(heirs)) {
-		groups[heirs[joined]].keys = append(groups[heirs[joined]].keys, joined)
+	for _, former := range slices.Sorted(maps.Keys(heirs)) {
+		groups[heirs[former]].keys = append(groups[heirs[former]].keys, former)
+		groups[heirs[former]].inherits = true
 	}
 }
 
@@ -355,10 +426,10 @@ func fill(target *string, value xtream.Text) {
 	}
 }
 
-func (b *Builder) title(kind xtream.Kind, g group, used map[int64]bool, categories map[string]*categoryTally, stats *Stats) *Title {
+func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[string]*categoryTally, stats *Stats) *Title {
 	slices.SortStableFunc(g.rows, playsBefore)
 	year := commonYear(g.rows)
-	t := &Title{ID: b.ids.GroupID(g.keys, used), Year: year, Name: b.displayName(kind, g.rows[0], year)}
+	t := &Title{ID: id, Year: year, Name: b.displayName(kind, g.rows[0], year)}
 	accounts := map[string]bool{}
 	listed := map[string]bool{}
 	var earliest int64
