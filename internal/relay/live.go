@@ -49,7 +49,7 @@ func (e *Engine) ServeLive(w http.ResponseWriter, r *http.Request, viewer Viewer
 		opened := time.Now()
 		relayed, err := s.forward(ctx, w, up)
 		up.close()
-		s.recordServed(up.source.Account, relayed)
+		s.recordServed(up.source.Account, relayed, 0)
 		if ctx.Err() != nil || errors.Is(err, errClientGone) {
 			return
 		}

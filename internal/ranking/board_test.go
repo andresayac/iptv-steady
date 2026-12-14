@@ -123,12 +123,15 @@ func TestReportShowsEveryAccountByHour(t *testing.T) {
 	board := New(settings)
 	board.Record(served("slow", at(1, 3), 1))
 	board.Record(paused("slow", at(1, 3), 120))
+	for range minSpeedSamples {
+		board.Record(sent("slow", xtream.VOD, 625_000))
+	}
 	var out bytes.Buffer
 	if err := board.WriteReport(&out, []string{"slow", "untested"}, at(1, 12)); err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"Movies and episodes", "Channels", "untested", "120.0", "22 23"} {
+	for _, want := range []string{"Movies and episodes", "Channels", "untested", "120.0", "22 23", "usual Mbit/s", " 5.0 "} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("report lacks %q:\n%s", want, text)
 		}
@@ -151,5 +154,40 @@ func TestLosingTheStartCostsTheTimeItHeldUp(t *testing.T) {
 	there, elsewhere := board.CostPerGB("late", false, at(1, 20)), board.CostPerGB("late", false, at(1, 8))
 	if there != 1.5 || elsewhere != 0.75 {
 		t.Fatalf("cost at 20:00 = %.2f s/GB, at 08:00 = %.2f s/GB", there, elsewhere)
+	}
+}
+
+func sent(account string, media xtream.Kind, speed int64) events.Event {
+	return events.Event{Time: at(10, 3), Kind: events.Served, Media: string(media), Account: account, Bytes: 1, Speed: speed}
+}
+
+func TestSpeedIsTheMedianOfTheLatestFilmConnections(t *testing.T) {
+	board := New(settings)
+	board.Record(sent("capped", xtream.VOD, 600_000))
+	board.Record(sent("capped", xtream.VOD, 625_000))
+	if _, known := board.Speed("capped"); known {
+		t.Fatal("two connections should not tell an account's speed")
+	}
+	board.Record(sent("capped", xtream.VOD, 100_000_000))
+	board.Record(sent("capped", xtream.Live, 1))
+	board.Record(sent("capped", xtream.VOD, 0))
+	if speed, known := board.Speed("capped"); !known || speed != 625_000 {
+		t.Fatalf("speed = %.0f, %v; one fast connection should not lift the usual speed, nor a channel lower it", speed, known)
+	}
+	for range speedSamples {
+		board.Record(sent("capped", xtream.VOD, 12_000_000))
+	}
+	if speed, _ := board.Speed("capped"); speed != 12_000_000 {
+		t.Fatalf("speed = %.0f; only the latest connections should count", speed)
+	}
+}
+
+func TestSpeedIsUnknownWithRankingOff(t *testing.T) {
+	board := New(config.Ranking{})
+	for range minSpeedSamples {
+		board.Record(sent("any", xtream.VOD, 625_000))
+	}
+	if _, known := board.Speed("any"); known {
+		t.Fatal("a board that is off learned a speed")
 	}
 }

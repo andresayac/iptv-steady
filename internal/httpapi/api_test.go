@@ -24,6 +24,7 @@ import (
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/events"
 	"iptv-steady/internal/httpapi"
+	"iptv-steady/internal/ranking"
 	"iptv-steady/internal/relay"
 	"iptv-steady/internal/testkit"
 )
@@ -68,7 +69,11 @@ func standFor(t *testing.T, cfg *config.Config) *stand {
 		t.Fatal(err)
 	}
 	log := &recorder{}
-	engine := relay.NewEngine(cfg.File, cfg.Live, pool, log, nil)
+	var ranker relay.Ranker
+	if cfg.Ranking.Weight > 0 {
+		ranker = ranking.New(cfg.Ranking)
+	}
+	engine := relay.NewEngine(cfg.File, cfg.Live, pool, log, ranker)
 	front := httptest.NewServer(httpapi.New(cfg, manager, pool, engine).Handler())
 	t.Cleanup(front.Close)
 	return &stand{t: t, cfg: cfg, pool: pool, manager: manager, recorder: log, front: front}
@@ -349,6 +354,44 @@ func TestMovieDetailsTakeTheRunningTimeFromAnotherCopy(t *testing.T) {
 	}
 	if details.Info["plot"] != "a plot" || details.Info["duration"] != "01:47:00" || details.Info["duration_secs"] != 6420.0 {
 		t.Fatalf("the synopsis should come with the other copy's running time: %s", body)
+	}
+}
+
+func TestOpeningAMoviesPageMeasuresItsCopiesWithRankingOn(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		first, firstPath := libraryPanel(t, "10", testkit.Content(1024))
+		second, secondPath := libraryPanel(t, "20", testkit.Content(2048))
+		cfg := testkit.Config(t, first, second)
+		if on {
+			cfg.Ranking = config.Ranking{Weight: 15, HalfLife: time.Hour, Trial: 1 << 30}
+		}
+		s := standFor(t, cfg)
+		s.sync()
+		movie := id(s.rows("get_vod_streams")[0]["stream_id"])
+
+		s.get(s.api("get_vod_info", "vod_id", movie))
+
+		measured := func() bool {
+			for _, asked := range [][]testkit.Request{first.Requests(firstPath), second.Requests(secondPath)} {
+				if len(asked) != 1 || asked[0].Range != "bytes=0-0" {
+					return false
+				}
+			}
+			return true
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for on && !measured() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if on && !measured() {
+			t.Fatal("opening the page of a film on two accounts did not ask each copy for its first byte")
+		}
+		if !on {
+			time.Sleep(200 * time.Millisecond)
+		}
+		if !on && (len(first.Requests(firstPath)) != 0 || len(second.Requests(secondPath)) != 0) {
+			t.Fatal("a film was asked for with ranking off")
+		}
 	}
 }
 

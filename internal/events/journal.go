@@ -46,8 +46,11 @@ type Event struct {
 	Buffered   int64     `json:"buffered,omitempty"`
 	DowntimeMS int64     `json:"downtime_ms,omitempty"`
 	// OpenMS is, in a wait for the first data, the part spent on the account that answered: the rest went on accounts that failed before it.
-	OpenMS int64  `json:"open_ms,omitempty"`
-	Bytes  int64  `json:"bytes,omitempty"`
+	OpenMS int64 `json:"open_ms,omitempty"`
+	Bytes  int64 `json:"bytes,omitempty"`
+	// Speed is, on a served event, the bytes per second the provider sent while the proxy only waited on it: before the
+	// read-ahead first filled. Zero when that lasted too little to tell.
+	Speed  int64  `json:"speed,omitempty"`
 	Detail string `json:"detail,omitempty"`
 }
 

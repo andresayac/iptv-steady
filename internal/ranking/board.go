@@ -3,6 +3,7 @@ package ranking
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,6 +20,10 @@ const (
 	lostStreamCost = 60.0
 	// An account that makes viewers wait this many seconds per GB earns half the points.
 	halfPointsCost = 10.0
+	// speedSamples is how many of an account's latest film connections tell its usual speed.
+	speedSamples = 15
+	// minSpeedSamples is the least that tells it: with fewer, one unlucky connection would decide.
+	minSpeedSamples = 3
 )
 
 // Board is safe for concurrent use.
@@ -27,6 +32,8 @@ type Board struct {
 
 	mu      sync.Mutex
 	records map[key]*record
+	// speeds holds the speeds of each account's latest film connections, the newest last.
+	speeds map[string][]float64
 }
 
 type key struct {
@@ -64,7 +71,7 @@ func (b *bucket) faded(at time.Time, halfLife time.Duration) (gigabytes, cost fl
 }
 
 func New(cfg config.Ranking) *Board {
-	return &Board{cfg: cfg, records: map[key]*record{}}
+	return &Board{cfg: cfg, records: map[key]*record{}, speeds: map[string][]float64{}}
 }
 
 func (b *Board) Enabled() bool { return b.cfg.Weight > 0 }
@@ -77,13 +84,18 @@ func (b *Board) Record(event events.Event) {
 	if !b.Enabled() || event.Account == "" {
 		return
 	}
+	live := event.Media == string(xtream.Live)
 	gigabytes, cost, counts := measure(event)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if event.Kind == events.Served && event.Speed > 0 && !live {
+		kept := append(b.speeds[event.Account], float64(event.Speed))
+		b.speeds[event.Account] = kept[max(len(kept)-speedSamples, 0):]
+	}
 	if !counts {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	k := key{event.Account, event.Media == string(xtream.Live)}
+	k := key{event.Account, live}
 	if b.records[k] == nil {
 		b.records[k] = &record{}
 	}
@@ -133,6 +145,23 @@ func (b *Board) pointsAt(account string, live bool, hour int, now time.Time) flo
 		return 0
 	}
 	return float64(b.cfg.Weight) / (1 + b.costPerGB(account, live, hour, now)/halfPointsCost)
+}
+
+// Speed is an account's usual speed for films, in bytes per second: the median of its latest connections. It is unknown
+// until the account has played a few.
+func (b *Board) Speed(account string) (float64, bool) {
+	b.mu.Lock()
+	samples := slices.Clone(b.speeds[account])
+	b.mu.Unlock()
+	if len(samples) < minSpeedSamples {
+		return 0, false
+	}
+	slices.Sort(samples)
+	middle := len(samples) / 2
+	if len(samples)%2 == 0 {
+		return (samples[middle-1] + samples[middle]) / 2, true
+	}
+	return samples[middle], true
 }
 
 // CostPerGB estimates the seconds viewers wait per GB on an account at the hour of a given time.

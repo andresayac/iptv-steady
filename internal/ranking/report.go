@@ -8,7 +8,8 @@ import (
 	"time"
 )
 
-// WriteReport prints the points each account adds to its copies at every hour of the day, as they stand at a given time.
+// WriteReport prints the points each account adds to its copies at every hour of the day, as they stand at a given time,
+// and the speed each account usually sends films at.
 func (b *Board) WriteReport(w io.Writer, accounts []string, now time.Time) error {
 	if !b.Enabled() {
 		return nil
@@ -37,6 +38,9 @@ func (b *Board) writeClass(w io.Writer, name string, live bool, accounts []strin
 	}
 	table := tabwriter.NewWriter(w, 0, 0, 1, ' ', tabwriter.AlignRight)
 	header := []string{strings.Repeat(" ", width), "recent GB", "wait s/GB"}
+	if !live {
+		header = append(header, "usual Mbit/s")
+	}
 	for hour := range 24 {
 		header = append(header, fmt.Sprintf("%02d", hour))
 	}
@@ -48,6 +52,13 @@ func (b *Board) writeClass(w io.Writer, name string, live bool, accounts []strin
 			cost = fmt.Sprintf("%.1f", summary.Cost/summary.Gigabytes)
 		}
 		row := []string{fmt.Sprintf("%-*s", width, account), fmt.Sprintf("%.1f", summary.Gigabytes), cost}
+		if !live {
+			speed := "-"
+			if bytesPerSecond, known := b.Speed(account); known {
+				speed = fmt.Sprintf("%.1f", bytesPerSecond*8/1e6)
+			}
+			row = append(row, speed)
+		}
 		for hour := range 24 {
 			row = append(row, fmt.Sprintf("%.0f", b.pointsAt(account, live, hour, now)))
 		}

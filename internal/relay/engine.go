@@ -3,8 +3,10 @@ package relay
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"iptv-steady/internal/accounts"
@@ -45,6 +47,8 @@ type Ranker interface {
 	Points(account string, live bool, at time.Time) float64
 	// Weight is the most points an account can add.
 	Weight() int
+	// Speed is the account's usual speed for films in bytes per second, unknown until it has played a few.
+	Speed(account string) (float64, bool)
 }
 
 type binding struct {
@@ -61,6 +65,8 @@ type Engine struct {
 	bindings *ttlcache.Cache[binding]
 	dead     *ttlcache.Cache[struct{}]
 	sizes    *ttlcache.Cache[int64]
+	// measuring holds the films whose copies are being measured, so that one is measured once at a time.
+	measuring sync.Map
 }
 
 // NewEngine takes a nil ranker to keep the catalog's order: quality first, then accounts as configured.
@@ -117,7 +123,7 @@ func (e *Engine) ordered(media Media, preferred *Source) []Source {
 			ready = append(ready, source)
 		}
 	}
-	order := slices.Concat(e.ranked(media.Kind, ready), e.ranked(media.Kind, busy), e.ranked(media.Kind, blocked), dead)
+	order := slices.Concat(e.ranked(media, ready), e.ranked(media, busy), e.ranked(media, blocked), dead)
 	if preferred != nil {
 		if at := slices.Index(order, *preferred); at > 0 {
 			order = slices.Insert(slices.Delete(order, at, at+1), 0, *preferred)
@@ -128,17 +134,119 @@ func (e *Engine) ordered(media Media, preferred *Source) []Source {
 
 // ranked orders copies by their quality plus the points their account has earned, keeping the catalog's order on ties.
 // The points are bounded, so an account that plays better can overturn a small difference in quality but never a large one such as a CAM copy.
-func (e *Engine) ranked(kind xtream.Kind, sources []Source) []Source {
+// Copies of a film that share a quality are then ordered by what they carry: see richestCarried.
+func (e *Engine) ranked(media Media, sources []Source) []Source {
 	if e.ranker == nil || len(sources) < 2 {
 		return sources
 	}
-	now, live := time.Now(), kind == xtream.Live
+	now, live := time.Now(), media.Kind == xtream.Live
 	value := map[Source]float64{}
 	for _, source := range sources {
 		value[source] = float64(source.Quality) + e.ranker.Points(source.Account, live, now)
 	}
 	slices.SortStableFunc(sources, func(a, b Source) int { return cmp.Compare(value[b], value[a]) })
+	if !live {
+		classes := map[int][]int{}
+		for at, source := range sources {
+			classes[source.Quality] = append(classes[source.Quality], at)
+		}
+		for _, places := range classes {
+			if len(places) > 1 {
+				e.richestCarried(media, sources, places)
+			}
+		}
+	}
 	return sources
+}
+
+const (
+	// carryMargin is how much faster than a copy's bitrate its account must usually send for it to play smoothly: the
+	// bitrate is an average, and a film's busy scenes need more.
+	carryMargin = 1.5
+	// asRich is the share of the richest bitrate that counts as just as rich, leaving small gaps to the accounts' record.
+	asRich = 0.8
+)
+
+// richestCarried reorders the copies at the given places, which share a quality. First come those about as rich as the
+// richest copy its account can carry, in their order; then the other copies their accounts can carry, richest first;
+// last, the copies their accounts usually send slower than they need. A copy's bitrate is its size over the film's
+// running time; while any is unknown, copies keep their order, except those known to be too much for their account.
+func (e *Engine) richestCarried(media Media, sources []Source, places []int) {
+	type measure struct {
+		bitrate float64
+		carried bool
+	}
+	members := make([]Source, len(places))
+	measures := map[Source]measure{}
+	known, richest := true, 0.0
+	for at, place := range places {
+		source := sources[place]
+		members[at] = source
+		m := measure{carried: true}
+		if total, found := e.sizes.Get(sourceKey(media.Kind, source)); found {
+			m.bitrate = filmBitrate(total, media.Length)
+		}
+		if speed, found := e.ranker.Speed(source.Account); found && m.bitrate > 0 {
+			m.carried = speed >= carryMargin*m.bitrate
+		}
+		if m.bitrate == 0 {
+			known = false
+		}
+		if m.carried {
+			richest = max(richest, m.bitrate)
+		}
+		measures[source] = m
+	}
+	tier := func(source Source) int {
+		switch m := measures[source]; {
+		case !m.carried:
+			return 2
+		case !known || m.bitrate >= asRich*richest:
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(members, func(a, b Source) int {
+		if order := cmp.Compare(tier(a), tier(b)); order != 0 || tier(a) != 1 {
+			return order
+		}
+		return cmp.Compare(measures[b].bitrate, measures[a].bitrate)
+	})
+	for at, place := range places {
+		sources[place] = members[at]
+	}
+}
+
+// Measure learns the size of each copy of a film that could play first, so that its next playback can compare them
+// before choosing. It asks each for its first byte only, one at a time, on accounts with a connection to spare, and
+// remembers the dead links it finds. With ranking off, nothing compares them, so it does nothing.
+func (e *Engine) Measure(ctx context.Context, media Media) {
+	if e.ranker == nil || media.Kind == xtream.Live || len(media.Sources) < 2 {
+		return
+	}
+	key := fmt.Sprintf("%s|%d", media.Kind, media.TitleID)
+	if _, busy := e.measuring.LoadOrStore(key, true); busy {
+		return
+	}
+	defer e.measuring.Delete(key)
+	best := slices.MaxFunc(media.Sources, func(a, b Source) int { return cmp.Compare(a.Quality, b.Quality) }).Quality
+	for _, source := range media.Sources {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, found := e.sizes.Get(sourceKey(media.Kind, source)); found || source.Quality+e.qualityMargin() < best || !e.available(media.Kind, source) {
+			continue
+		}
+		up, err := e.open(ctx, openRequest{
+			kind: media.Kind, source: source, extension: source.Extension, rangeHeader: "bytes=0-0",
+			timeout: e.file.OpenTimeout, bufferSize: sniffBytes,
+		})
+		if err == nil {
+			up.close()
+		} else if errors.Is(err, errDeadLink) {
+			e.markDead(media.Kind, source)
+		}
+	}
 }
 
 // qualityMargin is how much lower in quality a copy can be and still be put first by its account's record.
@@ -194,8 +302,8 @@ func (p *playback) record(event events.Event) {
 	p.engine.recorder.Record(event)
 }
 
-func (p *playback) recordServed(account string, bytes int64) {
+func (p *playback) recordServed(account string, bytes, speed int64) {
 	if bytes > 0 {
-		p.record(events.Event{Kind: events.Served, Account: account, Bytes: bytes})
+		p.record(events.Event{Kind: events.Served, Account: account, Bytes: bytes, Speed: speed})
 	}
 }

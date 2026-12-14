@@ -111,6 +111,8 @@ func (s *Server) handleMovieInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRawJSON(w, s.details.movie(r.Context(), title))
+	// A viewer opens a film's page before playing it: time enough to learn how rich each copy is.
+	go s.engine.Measure(context.Background(), mediaOf(xtream.VOD, title))
 }
 
 func (s *Server) handleSeriesInfo(w http.ResponseWriter, r *http.Request) {

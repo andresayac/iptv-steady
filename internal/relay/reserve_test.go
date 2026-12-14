@@ -131,3 +131,15 @@ func TestFilmBitrateNeedsATrustworthyLength(t *testing.T) {
 		})
 	}
 }
+
+func TestFreeRunStopsOnceTheReadAheadFills(t *testing.T) {
+	var run freeRun
+	run.add(400_000, time.Second)
+	run.add(400_000, time.Second)
+	run.over = true
+	// What waited in the network while the read-ahead was full arrives at once.
+	run.add(16<<20, time.Millisecond)
+	if got := run.speed(); got != 400_000 {
+		t.Fatalf("speed = %d B/s; data read after the read-ahead filled counted", got)
+	}
+}

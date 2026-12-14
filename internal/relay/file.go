@@ -44,6 +44,8 @@ type fileSession struct {
 	sinceRecovery int64
 	gauge         reserveGauge
 	replacedAt    time.Time
+	// speed is what the last connection sent while the proxy only waited on it, zero when too short to tell.
+	speed int64
 }
 
 func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, viewer Viewer, media Media) {
@@ -227,7 +229,7 @@ func (s *fileSession) pump(ctx context.Context, up *upstream) {
 		from := s.position
 		err := s.transfer(ctx, up)
 		up.close()
-		s.recordServed(up.source.Account, s.position-from)
+		s.recordServed(up.source.Account, s.position-from, s.speed)
 		if err == nil || ctx.Err() != nil {
 			s.queue.finish(ctx.Err())
 			return
@@ -262,12 +264,47 @@ func (d *slowDetector) add(received int, took time.Duration) (float64, bool) {
 	return rate, true
 }
 
+const (
+	// A provider's speed counts once it was measured this long, or over this much data, which a fast one sends at once.
+	minFreeRunTime  = 2 * time.Second
+	minFreeRunBytes = 16 << 20
+)
+
+// freeRun measures a provider while the read-ahead has room, so that the proxy only waits on it: from the first read of a
+// connection until the read-ahead first fills. After that, what the provider sent meanwhile waits in the network and is
+// read at any speed.
+type freeRun struct {
+	waited   time.Duration
+	received int64
+	over     bool
+}
+
+func (f *freeRun) add(received int, took time.Duration) {
+	if !f.over {
+		f.waited += took
+		f.received += int64(received)
+	}
+}
+
+// speed is in bytes per second, zero when the measure lasted too little to tell.
+func (f *freeRun) speed() int64 {
+	if f.waited <= 0 || f.waited < minFreeRunTime && f.received < minFreeRunBytes {
+		return 0
+	}
+	return int64(float64(f.received) / f.waited.Seconds())
+}
+
 func (s *fileSession) transfer(ctx context.Context, up *upstream) error {
 	cfg := s.engine.file
 	buffer := make([]byte, cfg.ChunkSize)
 	detector := slowDetector{window: cfg.SlowWindow}
+	var run freeRun
+	defer func() { s.speed = run.speed() }()
 	s.gauge.restart(time.Now(), s.queue.buffered())
 	for !s.finished() {
+		if s.queue.buffered() >= s.queue.limit {
+			run.over = true
+		}
 		switch s.queue.waitRoom(ctx, cfg.ParkAfter) {
 		case roomTimedOut:
 			return errParked
@@ -277,6 +314,7 @@ func (s *fileSession) transfer(ctx context.Context, up *upstream) error {
 		timeout := s.gauge.stallTimeout(s.queue.buffered(), cfg.StallTimeout)
 		began := time.Now()
 		n, err := up.read(buffer, timeout)
+		run.add(n, time.Since(began))
 		if n > 0 {
 			s.accept(buffer[:n])
 		}

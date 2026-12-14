@@ -419,6 +419,8 @@ func (f fixedPoints) Points(account string, _ bool, _ time.Time) float64 { retur
 
 func (f fixedPoints) Weight() int { return 15 }
 
+func (f fixedPoints) Speed(string) (float64, bool) { return 0, false }
+
 func requireServedBy(t *testing.T, s *stand, want int) {
 	t.Helper()
 	eventually(t, "the served event", func() bool { return slices.Contains(s.recorder.kinds(), events.Served) })

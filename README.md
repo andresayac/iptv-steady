@@ -60,6 +60,14 @@ When several accounts carry a title, the best copy plays first:
 1. **Quality decides first.** The scores in `catalog.copy_traits` rank the copies: Latin American Spanish over subtitles, anything over CAM.
 2. **Then how each account has really played at that hour.** Pauses, interruptions and lost streams count against the account that caused them, per GB it delivered and by hour of the day, and old trouble fades. A provider that crawls at 3 a.m. loses 3 a.m., and keeps most of its afternoon.
 3. That record adds at most `ranking.weight` points to a copy, 15 in the example. An account that plays better can overturn a small difference in quality, such as a `1080p` tag worth 5, but never a large one: a CAM copy never wins by playing smoothly.
+4. **Among copies of a film with the same quality, the richest one its account can carry.** Two copies with the same tags can differ a lot: 0.4 GB against 3.1 GB for the same film. A copy's bitrate is its size over the film's running time. An account carries a copy when it usually sends at least 1.5 times that bitrate. First come the copies within 80% of the richest copy an account carries, in the order of points 1 to 3. Then come the other copies their accounts carry, richest first. Last come copies their accounts usually send too slowly.
+
+Step 4 learns what it needs on its own:
+
+- **The size of each copy.** When a viewer opens a film's page, the proxy asks each copy that could play first for its first byte. It asks one copy at a time, only on accounts with a connection to spare. This also finds the dead links before play.
+- **The usual speed of each account.** This is the median of its last 15 film connections. Each connection is measured while the proxy only waits on the provider, until the read-ahead first fills. It is saved in the `served` events, so a restart forgets nothing.
+
+Until every copy's size and the running time are known, the copies keep the order of points 1 to 3. The one exception is a copy known to be too rich for its account. An account with fewer than 3 measured connections is trusted to carry anything.
 
 When a movie or an episode starts and its first copy has not answered after `file.race_after`, the next one that could have ranked first opens beside it, on another account, and the first to answer plays; the other is closed at once. The viewer waits `race_after` plus the other copy's answer instead of the whole wait, and the slow account is charged `race_after`, so the ranking learns it. A race uses a second connection for a moment, and never while a viewer reads on in a file already playing. Channels do not race yet.
 
@@ -147,7 +155,7 @@ Hour
 
 An interruption is a problem with the provider, and most are repaired without the viewer noticing. A pause is time the player spent waiting with nothing left to receive. `interrupted/GB` compares accounts fairly, whichever one carries the most traffic.
 
-The report ends with the ranking the server uses right now: for movies and for channels, each account's recent GB, seconds of waiting per GB, and the points it adds to its copies at each hour of the day. An account that has not played yet shows full points.
+The report ends with the ranking the server uses right now: for movies and for channels, each account's recent GB, seconds of waiting per GB, and the points it adds to its copies at each hour of the day. For movies, it also shows the speed each account usually sends at. An account that has not played yet shows full points, and no speed until it has played 3 films.
 
 | Command | Purpose |
 |---|---|

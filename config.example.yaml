@@ -105,7 +105,9 @@ events:
 # How each account has really played at this hour of the day adds up to `weight` points, so it can
 # overturn a small difference in quality but never a large one, such as a CAM copy.
 ranking:
-  # Zero turns it off: copies then follow their quality and the order of the accounts.
+  # Zero turns it off: copies then follow their quality and the order of the accounts. With it on, among copies of a
+  # film with the same quality, the richest one its account can carry plays first. To compare copies, opening a film's
+  # page asks each of its copies for its first byte.
   weight: 15
   # After this long, what an account did counts half as much.
   half_life: 168h
