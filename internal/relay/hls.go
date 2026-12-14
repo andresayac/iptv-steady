@@ -8,11 +8,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +35,7 @@ const (
 	// playlistLimit bounds how much of a playlist is read: a live one lists a few segments.
 	playlistLimit = 1 << 20
 	hlsChunk      = 32 << 10
+	sealKeySize   = 32
 )
 
 var (
@@ -48,13 +52,10 @@ type part struct {
 	address string
 }
 
-// sealer hides provider addresses in names only this process can read. A restart forgets its key, and a player then
-// asks for the channel again.
+// sealer hides provider addresses in names only the proxy can read.
 type sealer struct{ aead cipher.AEAD }
 
-func newSealer() sealer {
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
+func newSealer(key []byte) sealer {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		panic(err)
@@ -64,6 +65,47 @@ func newSealer() sealer {
 		panic(err)
 	}
 	return sealer{aead: aead}
+}
+
+func randomSealKey() []byte {
+	key := make([]byte, sealKeySize)
+	_, _ = rand.Read(key)
+	return key
+}
+
+// KeepSealKey seals names with the key kept at path, made the first time, so that a player watching an HLS channel
+// carries on through a restart. Without it every start makes a new key, and the names players hold stop working. A file
+// that holds no key is replaced: that only ends the names given before.
+func (e *Engine) KeepSealKey(path string) error {
+	key, err := os.ReadFile(path)
+	if err == nil && len(key) == sealKeySize {
+		e.sealer = newSealer(key)
+		return nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	key = randomSealKey()
+	if err := writeSealKey(path, key); err != nil {
+		return err
+	}
+	e.sealer = newSealer(key)
+	return nil
+}
+
+func writeSealKey(path string, key []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	temporary := path + ".tmp"
+	if err := os.WriteFile(temporary, key, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		_ = os.Remove(temporary)
+		return fmt.Errorf("saving the HLS key: %w", err)
+	}
+	return nil
 }
 
 func (s sealer) seal(p part) string {

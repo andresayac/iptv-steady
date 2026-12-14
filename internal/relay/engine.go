@@ -87,7 +87,7 @@ func NewEngine(file config.File, live config.Live, pool *accounts.Pool, recorder
 		bindings: ttlcache.New[binding](file.CacheEntries),
 		dead:     ttlcache.New[struct{}](file.CacheEntries),
 		sizes:    ttlcache.New[int64](file.CacheEntries),
-		sealer:   newSealer(),
+		sealer:   newSealer(randomSealKey()),
 	}
 }
 

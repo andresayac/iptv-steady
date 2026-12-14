@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -22,11 +23,13 @@ import (
 )
 
 type App struct {
+	dataDir   string
 	eventsDir string
 	journal   *events.Journal
 	board     *ranking.Board
 	pool      *accounts.Pool
 	catalog   *catalog.Manager
+	engine    *relay.Engine
 	server    *httpapi.Server
 }
 
@@ -44,7 +47,7 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	board := learnedBoard(cfg, eventsDir)
 	engine := relay.NewEngine(cfg.File, cfg.Live, pool, events.Tee(journal, board), rankerOf(board))
-	return &App{eventsDir: eventsDir, journal: journal, board: board, pool: pool, catalog: manager, server: httpapi.New(cfg, manager, pool, engine)}, nil
+	return &App{dataDir: cfg.DataDir, eventsDir: eventsDir, journal: journal, board: board, pool: pool, catalog: manager, engine: engine, server: httpapi.New(cfg, manager, pool, engine)}, nil
 }
 
 // learnedBoard starts the ranking from the events kept on disk, so a restart forgets nothing.
@@ -73,6 +76,10 @@ func (a *App) Close() { a.journal.Close() }
 func (a *App) Serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Only serving reads the key, so a command run as another user never makes a file the service cannot read.
+	if err := a.engine.KeepSealKey(filepath.Join(a.dataDir, "hls.key")); err != nil {
+		slog.Warn("HLS channels will need opening again after a restart", "error", err)
+	}
 	var background sync.WaitGroup
 	background.Go(func() { a.pool.Run(ctx) })
 	// The port opens at once. Until the saved catalog is read, players are asked to come back in a few seconds.
