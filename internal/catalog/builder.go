@@ -84,6 +84,8 @@ type row struct {
 	name   string
 	key    string
 	year   int
+	// edition is set when the year is written bare at the end of the name, as an annual event names its editions.
+	edition bool
 	// formerKey is the key a channel had before a + in its name counted, when that differs.
 	formerKey string
 	poster    string
@@ -141,13 +143,20 @@ func (b *Builder) section(kind xtream.Kind, sources []Source) *Section {
 }
 
 // number gives each visible group its ID. Channels inheriting a number go first, so the channel they take it from
-// cannot keep it.
+// cannot keep it. Then groups whose copy plays first go first: when a title splits, its number stays with the part that
+// holds the copy its viewers were given.
 func (b *Builder) number(groups []group) []int64 {
+	order := make([]int, len(groups))
+	leading := make([]*row, len(groups))
+	for i, g := range groups {
+		order[i], leading[i] = i, slices.MinFunc(g.rows, playsBefore)
+	}
+	slices.SortStableFunc(order, func(x, y int) int { return playsBefore(leading[x], leading[y]) })
 	used := map[int64]bool{}
 	numbers := make([]int64, len(groups))
 	for _, inheriting := range []bool{true, false} {
-		for i, g := range groups {
-			if g.inherits == inheriting && g.visible() {
+		for _, i := range order {
+			if g := groups[i]; g.inherits == inheriting && g.visible() {
 				numbers[i] = b.ids.GroupID(g.keys, used)
 			}
 		}
@@ -239,13 +248,13 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 		stats.HiddenCategories[category]++
 	}
 	unnamed := "#" + account + "|" + id
-	r.key, r.year = b.names.parse(name, string(stream.Year), stream.Release())
+	r.key, r.year, r.edition = b.names.parse(name, string(stream.Year), stream.Release())
 	r.key = cmp.Or(r.key, unnamed)
 	// "Win Sports+" is another channel than "Win Sports", so a + after a word counts as the word "plus".
 	if kind == xtream.Live && strings.Contains(name, "+") {
 		if plus := plusSign.ReplaceAllString(name, "$1 plus$2"); plus != name {
 			r.formerKey = r.key
-			r.key, r.year = b.names.parse(plus, string(stream.Year), stream.Release())
+			r.key, r.year, r.edition = b.names.parse(plus, string(stream.Year), stream.Release())
 			r.key = cmp.Or(r.key, unnamed)
 		}
 	}
@@ -321,8 +330,8 @@ func playsBefore(x, y *row) int {
 
 // group processes keys in sorted order so assigned IDs never depend on map iteration.
 func (b *Builder) group(kind xtream.Kind, rows []*row, stats *Stats) []group {
-	links := newUnionFind(len(rows))
 	identity := b.cfg.Identity
+	links := newLinks(rows, identity.YearTolerance, kind != xtream.Live)
 	switch {
 	case !b.merges(kind):
 	case kind == xtream.Live:

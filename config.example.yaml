@@ -188,6 +188,8 @@ catalog:
     fallback_year_pattern: '\s((?:19|20)\d{2})$'
     min_year: 1900
     max_year_ahead: 1
+    # Providers date one film a year apart, so names whose years are this close join. A title never spans more
+    # years than this, and the editions an account names with a bare year ("WWE Royal Rumble 2020") stay apart.
     year_tolerance: 1
     remove_patterns:
       - '\[[^\]]*\]'

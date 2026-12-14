@@ -180,10 +180,11 @@ func (n *normalizer) withoutTags(text string, keepParentheses bool) string {
 	}
 }
 
-// parse returns the comparison key of a title and its year, 0 when unknown.
-func (n *normalizer) parse(name, yearField, release string) (string, int) {
+// parse returns the comparison key of a title and its year, 0 when unknown. edition tells that the year was written
+// bare at the end of the name, the way an annual event names its editions.
+func (n *normalizer) parse(name, yearField, release string) (key string, year int, edition bool) {
 	text := fold(name)
-	year := n.yearIn(text)
+	year = n.yearIn(text)
 	if year == 0 {
 		year = n.validYear(yearField)
 	}
@@ -198,6 +199,7 @@ func (n *normalizer) parse(name, yearField, release string) (string, int) {
 		if match := n.fallback.FindStringSubmatch(strings.Join(tokens, " ")); match != nil {
 			if year = n.validYear(match[1]); year != 0 {
 				tokens = tokens[:len(tokens)-1]
+				edition = true
 			}
 		}
 	}
@@ -210,7 +212,7 @@ func (n *normalizer) parse(name, yearField, release string) (string, int) {
 	if len(kept) == 0 {
 		kept = tokens
 	}
-	return strings.Join(kept, " "), year
+	return strings.Join(kept, " "), year, edition
 }
 
 // display removes year, tags and uploader blocks from a provider's name; the caller adds the year back.

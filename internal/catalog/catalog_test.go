@@ -45,7 +45,7 @@ func TestParseTitle(t *testing.T) {
 		{"Alvin y las ardillas 2 (2009)", "", "alvin las ardillas 2", 2009},
 	}
 	for _, c := range cases {
-		key, year := n.parse(c.name, c.yearField, "")
+		key, year, _ := n.parse(c.name, c.yearField, "")
 		if key != c.wantKey || year != c.wantYear {
 			t.Errorf("parse(%q) = %q, %d; want %q, %d", c.name, key, year, c.wantKey, c.wantYear)
 		}
@@ -53,7 +53,7 @@ func TestParseTitle(t *testing.T) {
 }
 
 func TestParseTitleKeepsNonLatinNames(t *testing.T) {
-	key, year := testNormalizer(t).parse("僕のヒーローアカデミア (2018)", "", "")
+	key, year, _ := testNormalizer(t).parse("僕のヒーローアカデミア (2018)", "", "")
 	if key == "" || year != 2018 {
 		t.Fatalf("key %q, year %d", key, year)
 	}
@@ -262,6 +262,92 @@ func TestSharedPosterJoinsTranslatedTitles(t *testing.T) {
 	first.Icon, second.Icon = xtream.Text(poster), xtream.Text(poster)
 	section := builder.Build(sources(account{"a", map[string]string{"1": "Terror"}, []xtream.Stream{first, second}})).Section(xtream.VOD)
 	if len(section.Titles) != 1 {
+		t.Fatalf("titles = %v", names(section))
+	}
+}
+
+func TestTheEditionsOfAnAnnualEventStayApart(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+	poster := xtream.Text("https://image.tmdb.org/t/p/w500/wweRoyalRumbleLogoPoster01.jpg")
+	edition := func(id, name string) xtream.Stream {
+		stream := movie(id, name, "1")
+		stream.Icon = poster
+		return stream
+	}
+	categories := map[string]string{"1": "Wrestling"}
+	section := builder.Build(sources(
+		account{"a", categories, []xtream.Stream{
+			edition("1", "WWE Royal Rumble 2019"), edition("2", "WWE Royal Rumble 2020"),
+			edition("3", "WWE Royal Rumble 2021"), edition("4", "WWE Royal Rumble 2022"),
+		}},
+		account{"b", categories, []xtream.Stream{edition("9", "WWE Royal Rumble 2020")}},
+	)).Section(xtream.VOD)
+
+	want := []string{"WWE Royal Rumble (2019)", "WWE Royal Rumble (2020)", "WWE Royal Rumble (2021)", "WWE Royal Rumble (2022)"}
+	if !slices.Equal(names(section), want) {
+		t.Fatalf("titles = %v", names(section))
+	}
+	for _, title := range section.Titles {
+		if copies := len(title.Copies); (title.Name == "WWE Royal Rumble (2020)") != (copies == 2) {
+			t.Fatalf("%s has %d copies", title.Name, copies)
+		}
+	}
+}
+
+func TestATitleThatSplitsKeepsItsNumberWhereItsFirstCopyIs(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+	categories := map[string]string{"1": "Wrestling"}
+	first := account{"a", categories, []xtream.Stream{movie("1", "WWE Royal Rumble 2021", "1")}}
+	before := builder.Build(sources(first, account{"b", categories, []xtream.Stream{movie("8", "WWE Royal Rumble 2020", "1")}})).Section(xtream.VOD)
+	if len(before.Titles) != 1 {
+		t.Fatalf("titles = %v", names(before))
+	}
+
+	after := builder.Build(sources(first, account{"b", categories, []xtream.Stream{
+		movie("8", "WWE Royal Rumble 2020", "1"), movie("9", "WWE Royal Rumble 2021", "1"),
+	}})).Section(xtream.VOD)
+
+	for _, title := range after.Titles {
+		if leads := title.Copies[0].Account == "a"; leads != (title.ID == before.Titles[0].ID) {
+			t.Fatalf("%s (copies %v) has number %d; the title had %d", title.Name, title.Copies, title.ID, before.Titles[0].ID)
+		}
+	}
+}
+
+func TestAFilmOneAccountListsTwiceAYearApartStaysOneTitle(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+	section := builder.Build(sources(
+		account{"a", map[string]string{"1": "Action"}, []xtream.Stream{movie("1", "300 (2007)", "1"), movie("2", "300 - 2006", "1")}},
+	)).Section(xtream.VOD)
+
+	if len(section.Titles) != 1 || len(section.Titles[0].Copies) != 2 {
+		t.Fatalf("titles = %v", names(section))
+	}
+}
+
+func TestATitleNeverSpansYearsFartherApartThanTheTolerance(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+	poster := xtream.Text("https://image.tmdb.org/t/p/w500/akiraPosterSharedByRemakes1.jpg")
+	film := func(id, name string) xtream.Stream {
+		stream := movie(id, name, "1")
+		stream.Icon = poster
+		return stream
+	}
+	categories := map[string]string{"1": "Anime"}
+	section := builder.Build(sources(
+		account{"a", categories, []xtream.Stream{film("1", "Akira (1988)")}},
+		account{"b", categories, []xtream.Stream{film("2", "Akira")}},
+		account{"c", categories, []xtream.Stream{film("3", "Akira (2016)"), movie("4", "Matrix (1999)", "1")}},
+		account{"d", categories, []xtream.Stream{movie("5", "Matrix (2000)", "1")}},
+		account{"e", categories, []xtream.Stream{movie("6", "Matrix (2001)", "1")}},
+	)).Section(xtream.VOD)
+
+	for _, title := range section.Titles {
+		if len(title.Copies) > 2 {
+			t.Fatalf("%s joins %d copies: %v", title.Name, len(title.Copies), names(section))
+		}
+	}
+	if len(section.Titles) != 4 {
 		t.Fatalf("titles = %v", names(section))
 	}
 }
@@ -699,6 +785,16 @@ func TestWinSportsAndWinSportsPlusStayApart(t *testing.T) {
 	}
 	if want := map[string]int{"WIN SPORTS HD": 1, "WIN SPORTS+ HD": 2, "A+E": 1, "Cine +18": 2}; !maps.Equal(copies, want) {
 		t.Fatalf("channels and their copies = %v, want %v", copies, want)
+	}
+}
+
+func TestChannelsJoinByTheirNamesWhateverYearTheyCarry(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+
+	section := builder.Build([]Source{colombianChannels("a", "10", "Liga Colombiana 2024", "Liga Colombiana 2026", "Liga Colombiana")}).Section(xtream.Live)
+
+	if len(section.Titles) != 1 || len(section.Titles[0].Copies) != 3 {
+		t.Fatalf("channels = %v", names(section))
 	}
 }
 
