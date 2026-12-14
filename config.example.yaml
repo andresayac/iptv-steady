@@ -26,6 +26,9 @@ accounts:
     password: ${PROVIDER_TWO_PASSWORD}
     # Limits what this account publishes: vod, series, live. Omit it to publish everything.
     # sections: [vod, series]
+    # How long the provider keeps counting a connection after it closes. Until then the connection takes one of the
+    # account's places, so a new one waits for it instead of being refused. Omit it for providers that free it at once.
+    # release_lag: 8s
 
 upstream:
   user_agent: "VLC/3.0.20 LibVLC/3.0.20"
@@ -41,6 +44,9 @@ upstream:
   status_max_backoff: 30m
   breaker_failures: 5
   breaker_cooldown: 60s
+  # How long a stream keeps waiting for an account that is busy for a moment: its provider answered HTTP 429, 503 or
+  # 509, a channel answered nothing, or connections closed a moment ago still fill its places. 0 gives up at once.
+  busy_wait: 10s
 
 sync:
   interval: 6h
@@ -70,6 +76,9 @@ file:
     # running time the provider gives, or, without one, what the viewer consumes.
     min_supply: 0.8
     replace_cooldown: 30s
+    # Below the empty mark, a connection silent this long gets a second one opened beside it at the next byte, when its
+    # account has a place to spare. The first to send plays on and the other is closed. Zero turns it off.
+    hedge_after: 1s
   # A viewer waiting this long with nothing to receive is reported as a pause.
   starved_after: 2s
   retries_per_copy: 1
@@ -86,10 +95,17 @@ file:
 live:
   chunk_size: 64KiB
   open_timeout: 10s
-  stall_timeout: 12s
+  # A channel silent this long is reconnected. Players hold a few seconds of video, so a longer wait freezes the picture.
+  stall_timeout: 5s
   reconnect_budget: 20s
   healthy_after: 20s
   retry_delays: [0s, 1s, 2s]
+  # Viewers of a channel share one provider connection. After the last one leaves it stays open this long, so a TV
+  # that reopens the channel starts at once, and the provider never sees a new connection while it still counts the
+  # old one. Another stream that needs the account's place takes it first. Zero closes the channel at once.
+  linger: 10s
+  # A viewer who joins a channel already playing first receives this much of its latest video. Zero turns it off.
+  backlog: 2MiB
 
 details:
   vod_timeout: 8s

@@ -24,8 +24,11 @@ type tally struct {
 }
 
 func (t *tally) add(event Event) {
-	if event.Kind == Served {
+	switch event.Kind {
+	case Served:
 		t.served += event.Bytes
+		return
+	case Started:
 		return
 	}
 	t.events++
@@ -83,7 +86,42 @@ func WriteReport(w io.Writer, recorded []Event) error {
 	if err := writeTable(w, "Account", byAccount, label); err != nil {
 		return err
 	}
-	return writeTable(w, "Player", byPlayer, label)
+	if err := writeTable(w, "Player", byPlayer, label); err != nil {
+		return err
+	}
+	return writeStarts(w, recorded)
+}
+
+// writeStarts shows how long viewers waited for the first data, by account: for channels, and for titles started from
+// their beginning.
+func writeStarts(w io.Writer, recorded []Event) error {
+	waits := map[string][]int64{}
+	for _, event := range recorded {
+		if event.Kind != Started {
+			continue
+		}
+		section := "titles"
+		if event.Media == "live" {
+			section = "channels"
+		}
+		key := section + "\t" + label(event.Account)
+		waits[key] = append(waits[key], event.DowntimeMS)
+	}
+	if len(waits) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintf(w, "\nStarts\n"); err != nil {
+		return err
+	}
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "\taccount\tstarts\tmedian s\t90% under s\tslowest s")
+	for _, key := range slices.Sorted(maps.Keys(waits)) {
+		ms := waits[key]
+		slices.Sort(ms)
+		at := func(share float64) float64 { return float64(ms[min(int(share*float64(len(ms))), len(ms)-1)]) / 1000 }
+		fmt.Fprintf(table, "%s\t%d\t%.1f\t%.1f\t%.1f\n", key, len(ms), at(0.5), at(0.9), float64(ms[len(ms)-1])/1000)
+	}
+	return table.Flush()
 }
 
 func label(name string) string {

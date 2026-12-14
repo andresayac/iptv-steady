@@ -79,7 +79,10 @@ func (s *fileSession) race(ctx context.Context, candidates []Source, mustMatch b
 				abandon(running, results)
 				return nil, done.err
 			}
-			last = done.err
+			// A copy that only asked to wait is the one worth waiting for, whatever failed after it.
+			if !errors.Is(last, errBusy) || errors.Is(done.err, errBusy) {
+				last = done.err
+			}
 			s.noteOpenFailure(done.source, done.err, time.Since(done.began))
 		}
 	}

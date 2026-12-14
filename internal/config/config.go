@@ -52,6 +52,9 @@ type Account struct {
 	MaxConnections int    `yaml:"max_connections"`
 	// Sections limits what this account publishes: vod, series, live. Empty means all.
 	Sections []string `yaml:"sections"`
+	// ReleaseLag is how long the provider keeps counting a connection after it closes: until then it still takes one of
+	// the account's places, and a new one waits for it instead of being refused. Zero for providers that free it at once.
+	ReleaseLag time.Duration `yaml:"release_lag"`
 }
 
 type Upstream struct {
@@ -67,6 +70,10 @@ type Upstream struct {
 	StatusMaxBackoff     time.Duration `yaml:"status_max_backoff"`
 	BreakerFailures      int           `yaml:"breaker_failures"`
 	BreakerCooldown      time.Duration `yaml:"breaker_cooldown"`
+	// BusyWait is how long a stream keeps waiting for an account that is busy for a while only: its provider answered
+	// that it is (HTTP 429, 503 or 509, or a channel that answers nothing), or closed connections still fill its places.
+	// Zero gives up on it at once.
+	BusyWait time.Duration `yaml:"busy_wait"`
 }
 
 type Sync struct {
@@ -106,6 +113,9 @@ type Reserve struct {
 	FullStallTimeout  time.Duration `yaml:"full_stall_timeout"`
 	MinSupply         float64       `yaml:"min_supply"`
 	ReplaceCooldown   time.Duration `yaml:"replace_cooldown"`
+	// HedgeAfter is how long a connection may be silent, with less than Empty buffered, before a second one opens beside
+	// it at the next byte. Zero turns it off.
+	HedgeAfter time.Duration `yaml:"hedge_after"`
 }
 
 type Live struct {
@@ -115,6 +125,11 @@ type Live struct {
 	ReconnectBudget time.Duration   `yaml:"reconnect_budget"`
 	HealthyAfter    time.Duration   `yaml:"healthy_after"`
 	RetryDelays     []time.Duration `yaml:"retry_delays"`
+	// Linger keeps a channel's provider connection open this long after its last viewer leaves, for a player that
+	// reopens it or a viewer who comes back. Another stream that needs the account's place takes it at once.
+	Linger time.Duration `yaml:"linger"`
+	// Backlog is how much of the latest video a viewer tuning in to a channel already open receives at once.
+	Backlog ByteSize `yaml:"backlog"`
 }
 
 type Details struct {
@@ -324,6 +339,7 @@ func (c *Config) Validate() error {
 		for _, section := range a.Sections {
 			p.require(slices.Contains(knownSections, section), "account %q has an unknown section %q", a.Name, section)
 		}
+		p.require(a.ReleaseLag >= 0, "account %q has a negative release_lag", a.Name)
 		seen[a.Name] = true
 		a.URL = strings.TrimRight(a.URL, "/")
 	}
@@ -339,6 +355,9 @@ func (c *Config) Validate() error {
 	p.require(reserve.Empty < reserve.Low && reserve.Low < reserve.Full, "file.reserve needs empty < low < full")
 	p.require(reserve.MinSupply > 0 && reserve.MinSupply <= 1, "file.reserve.min_supply must be above 0 and at most 1")
 	p.require(c.File.RaceAfter >= 0, "file.race_after must not be negative")
+	p.require(reserve.HedgeAfter >= 0, "file.reserve.hedge_after must not be negative")
+	p.require(c.Upstream.BusyWait >= 0, "upstream.busy_wait must not be negative")
+	p.require(c.Live.Linger >= 0 && c.Live.Backlog >= 0, "live.linger and live.backlog must not be negative")
 	p.require(c.Ranking.Weight >= 0, "ranking.weight must not be negative")
 	if c.Ranking.Weight > 0 {
 		p.positive(map[string]int64{"ranking.half_life": int64(c.Ranking.HalfLife), "ranking.trial": int64(c.Ranking.Trial)})

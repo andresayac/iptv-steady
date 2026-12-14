@@ -57,6 +57,17 @@ type Fault struct {
 	Kind FaultKind
 	At   int64
 	Code int
+	// RetryAfter is sent with a Status answer when set.
+	RetryAfter string
+	// Lasts is how long a Gap stays silent or a Late answer waits, when set.
+	Lasts time.Duration
+}
+
+func (f Fault) lasts(otherwise time.Duration) time.Duration {
+	if f.Lasts > 0 {
+		return f.Lasts
+	}
+	return otherwise
 }
 
 type Request struct {
@@ -82,6 +93,7 @@ type Panel struct {
 	guide    string
 	limit    int
 	active   int
+	lag      time.Duration
 	requests []Request
 	broken   bool
 	expired  bool
@@ -197,6 +209,13 @@ func (p *Panel) SetLimit(limit int) {
 	p.limit = limit
 }
 
+// SetReleaseLag makes the panel count a stream against its limit for this long after it ends, as real panels do.
+func (p *Panel) SetReleaseLag(lag time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lag = lag
+}
+
 func (p *Panel) Active() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -263,6 +282,14 @@ func (p *Panel) admit(r *http.Request) (*asset, Fault, bool) {
 func (p *Panel) leave() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.lag > 0 {
+		time.AfterFunc(p.lag, func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.active--
+		})
+		return
+	}
 	p.active--
 }
 
@@ -332,7 +359,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, content []byte, fault Fau
 		select {
 		case <-r.Context().Done():
 			return
-		case <-time.After(lateBy):
+		case <-time.After(fault.lasts(lateBy)):
 		}
 		fault = Fault{}
 	}
@@ -344,6 +371,9 @@ func serveFile(w http.ResponseWriter, r *http.Request, content []byte, fault Fau
 	}
 	switch fault.Kind {
 	case Status:
+		if fault.RetryAfter != "" {
+			w.Header().Set("Retry-After", fault.RetryAfter)
+		}
 		w.WriteHeader(fault.Code)
 		return
 	case EmptyBody:
@@ -373,12 +403,12 @@ func serveFile(w http.ResponseWriter, r *http.Request, content []byte, fault Fau
 		position = next
 	}
 	if faulted {
-		misbehave(w, r, content[stopAt:end+1], fault.Kind)
+		misbehave(w, r, content[stopAt:end+1], fault)
 	}
 }
 
-func misbehave(w http.ResponseWriter, r *http.Request, rest []byte, kind FaultKind) {
-	switch kind {
+func misbehave(w http.ResponseWriter, r *http.Request, rest []byte, fault Fault) {
+	switch fault.Kind {
 	case Stall:
 		flush(w)
 		<-r.Context().Done()
@@ -414,7 +444,7 @@ func misbehave(w http.ResponseWriter, r *http.Request, rest []byte, kind FaultKi
 		select {
 		case <-r.Context().Done():
 			return
-		case <-time.After(gapLasts):
+		case <-time.After(fault.lasts(gapLasts)):
 		}
 		for len(rest) > 0 {
 			step := min(writeStep, len(rest))
@@ -430,6 +460,9 @@ func misbehave(w http.ResponseWriter, r *http.Request, rest []byte, kind FaultKi
 func serveLive(w http.ResponseWriter, r *http.Request, fault Fault) {
 	switch fault.Kind {
 	case Status:
+		if fault.RetryAfter != "" {
+			w.Header().Set("Retry-After", fault.RetryAfter)
+		}
 		w.WriteHeader(fault.Code)
 		return
 	case EmptyBody:
@@ -452,15 +485,20 @@ func serveLive(w http.ResponseWriter, r *http.Request, fault Fault) {
 	w.WriteHeader(http.StatusOK)
 	var sent int64
 	for r.Context().Err() == nil {
-		if fault.Kind != 0 && sent >= fault.At {
-			misbehave(w, r, nil, fault.Kind)
-			return
+		next := block
+		if fault.Kind != 0 && sent+int64(len(block)) > fault.At {
+			// The fault strikes at its exact byte, which can be inside a packet.
+			next = block[:max(fault.At-sent, 0)]
 		}
-		if _, err := w.Write(block); err != nil {
+		if _, err := w.Write(next); err != nil {
 			return
 		}
 		flush(w)
-		sent += int64(len(block))
+		sent += int64(len(next))
+		if len(next) < len(block) {
+			misbehave(w, r, nil, fault)
+			return
+		}
 		time.Sleep(liveEvery)
 	}
 }

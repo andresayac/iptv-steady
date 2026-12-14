@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"iptv-steady/internal/accounts"
+	"iptv-steady/internal/events"
 	"iptv-steady/internal/xtream"
 )
 
@@ -26,6 +27,7 @@ var (
 	errParked        = errors.New("upstream released while the viewer is paused")
 	errDeadLink      = errors.New("link is dead")
 	errRejected      = errors.New("provider rejected the request")
+	errBusy          = errors.New("provider is busy for now")
 	errUnreachable   = errors.New("provider is unreachable")
 	errUnsatisfiable = errors.New("requested range is not satisfiable")
 	errRangeIgnored  = errors.New("provider ignored the requested range")
@@ -34,7 +36,15 @@ var (
 	errClientGone    = errors.New("viewer disconnected")
 )
 
-const sniffBytes = 16
+const (
+	sniffBytes = 16
+	// busyFor is how long an account that said it is busy is left alone when it does not say how long.
+	busyFor = 2 * time.Second
+	// maxBusyFor bounds what a provider can ask for in Retry-After.
+	maxBusyFor = time.Minute
+	// statusBandwidthExceeded is what some panels answer when an account uses more than it is allowed.
+	statusBandwidthExceeded = 509
+)
 
 var (
 	contentRange   = regexp.MustCompile(`^bytes (\d+)-(\d+)/(\d+|\*)$`)
@@ -66,6 +76,8 @@ type upstream struct {
 	release func()
 	timer   *time.Timer
 	expired atomic.Bool
+	// retryAfter is how long a provider that said it is busy asked to wait.
+	retryAfter time.Duration
 }
 
 func (u *upstream) expire() {
@@ -113,6 +125,14 @@ func (e *Engine) open(ctx context.Context, request openRequest) (*upstream, erro
 	if account == nil {
 		return nil, errNoSources
 	}
+	// A channel nobody watches gives its place up, and a connection the account would refuse for a moment only waits for
+	// it, rather than being refused and asked again.
+	if account.Full() {
+		e.releaseIdle(account.Name)
+	}
+	if !account.Wait(ctx, e.pool.BusyWait()) && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	attempt, cancel := context.WithCancel(ctx)
 	u := &upstream{source: request.source, cancel: cancel, release: account.Acquire()}
 	u.timer = time.AfterFunc(request.timeout, u.expire)
@@ -122,7 +142,10 @@ func (e *Engine) open(ctx context.Context, request openRequest) (*upstream, erro
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if countsAgainstAccount(err) {
+		switch {
+		case errors.Is(err, errBusy):
+			account.MarkBusy(u.retryAfter)
+		case countsAgainstAccount(err):
 			account.Failed()
 		}
 		return nil, err
@@ -133,8 +156,44 @@ func (e *Engine) open(ctx context.Context, request openRequest) (*upstream, erro
 	return u, nil
 }
 
+// countsAgainstAccount tells the failures that say something is wrong with the account, rather than with a link or a
+// request, or than a provider asking to wait.
 func countsAgainstAccount(err error) bool {
-	return !errors.Is(err, errDeadLink) && !errors.Is(err, errUnsatisfiable) && !errors.Is(err, errRangeIgnored)
+	return !errors.Is(err, errDeadLink) && !errors.Is(err, errUnsatisfiable) && !errors.Is(err, errRangeIgnored) && !errors.Is(err, errBusy)
+}
+
+// chargesAccount tells the failures whose wait the ranking puts down to the account: a provider asking to wait is not
+// broken, but a viewer waited on it all the same.
+func chargesAccount(err error) bool {
+	return (countsAgainstAccount(err) || errors.Is(err, errBusy)) && !errors.Is(err, errDifferentFile)
+}
+
+// openFailure is the event for an attempt to open a copy that failed after took.
+func openFailure(source Source, err error, took time.Duration) events.Event {
+	event := events.Event{Kind: events.Rejected, Account: source.Account, Detail: err.Error()}
+	if errors.Is(err, errDeadLink) {
+		event.Kind = events.DeadLink
+	}
+	if chargesAccount(err) {
+		event.DowntimeMS = max(took.Milliseconds(), 1)
+	}
+	return event
+}
+
+// retryAfter reads the wait a busy provider asks for, in seconds or as a date, bounded.
+func retryAfter(header string, now time.Time) time.Duration {
+	if header == "" {
+		return busyFor
+	}
+	var wait time.Duration
+	if seconds, err := strconv.Atoi(strings.TrimSpace(header)); err == nil {
+		wait = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(header); err == nil {
+		wait = at.Sub(now)
+	} else {
+		return busyFor
+	}
+	return min(max(wait, 0), maxBusyFor)
 }
 
 func (u *upstream) connect(ctx context.Context, pool *accounts.Pool, account *accounts.Account, request openRequest) error {
@@ -164,6 +223,11 @@ func (u *upstream) connect(ctx context.Context, pool *accounts.Pool, account *ac
 		return errStalled
 	}
 	u.contentType = response.Header.Get("Content-Type")
+	if len(head) == 0 && request.kind == xtream.Live {
+		// An offline channel answers a page; one that answers nothing is most often an account at its limit.
+		u.retryAfter = busyFor
+		return fmt.Errorf("%w: it answered nothing", errBusy)
+	}
 	if isErrorBody(head, u.contentType) {
 		return errDeadLink
 	}
@@ -187,6 +251,9 @@ func (u *upstream) describe(response *http.Response, request openRequest) error 
 		return errDeadLink
 	case http.StatusRequestedRangeNotSatisfiable:
 		return errUnsatisfiable
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable, statusBandwidthExceeded:
+		u.retryAfter = retryAfter(response.Header.Get("Retry-After"), time.Now())
+		return fmt.Errorf("%w: HTTP %d", errBusy, response.StatusCode)
 	}
 	return fmt.Errorf("%w: HTTP %d", errRejected, response.StatusCode)
 }

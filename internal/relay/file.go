@@ -94,16 +94,20 @@ func (s *fileSession) start(ctx context.Context) (*upstream, error) {
 		preferred = &bound.source
 	}
 	mustMatch := isBound && s.want.continuesFile()
+	// After its passes, a start goes on while a copy only asked to wait, until busy_wait from the request.
+	waitBusy := s.arrived.Add(e.pool.BusyWait())
 	var last error = errNoSources
-	for pass := range e.file.OpenPasses {
+	for pass := 0; pass < e.file.OpenPasses || errors.Is(last, errBusy) && time.Now().Before(waitBusy); pass++ {
 		if pass > 0 && !sleep(ctx, delayFor(e.file.RetryDelays, pass)) {
 			return nil, ctx.Err()
 		}
+		extra := pass >= e.file.OpenPasses
 		var candidates []Source
 		for _, source := range e.ordered(s.media, preferred) {
-			if !mustMatch || !e.holdsOtherFile(s.media.Kind, source, bound.total) {
-				candidates = append(candidates, source)
+			if mustMatch && e.holdsOtherFile(s.media.Kind, source, bound.total) || extra && e.isDead(s.media.Kind, source) {
+				continue
 			}
+			candidates = append(candidates, source)
 		}
 		up, err := s.race(ctx, candidates, mustMatch, bound.total)
 		if err == nil {
@@ -130,15 +134,10 @@ func (s *fileSession) firstRequest(source Source) openRequest {
 
 // noteOpenFailure records, when the account is to blame, how long the attempt kept the viewer waiting.
 func (s *fileSession) noteOpenFailure(source Source, err error, took time.Duration) {
-	event := events.Event{Kind: events.Rejected, Account: source.Account, Detail: err.Error()}
 	if errors.Is(err, errDeadLink) {
-		event.Kind = events.DeadLink
 		s.engine.markDead(s.media.Kind, source)
 	}
-	if countsAgainstAccount(err) && !errors.Is(err, errDifferentFile) {
-		event.DowntimeMS = max(took.Milliseconds(), 1)
-	}
-	s.record(event)
+	s.record(openFailure(source, err, took))
 }
 
 func (s *fileSession) adopt(up *upstream) {
@@ -208,6 +207,9 @@ func (s *fileSession) deliver(ctx context.Context, w http.ResponseWriter) bool {
 			return false
 		}
 		_ = controller.Flush()
+		if activity == waitingToStart && s.firstByte == 0 {
+			s.record(events.Event{Kind: events.Started, Account: s.serving.Load().Account, DowntimeMS: max(time.Since(s.arrived).Milliseconds(), 1)})
+		}
 		waiting, offset, activity = time.Now(), offset+int64(len(chunk)), waitingToContinue
 	}
 }
@@ -227,9 +229,14 @@ func (s *fileSession) noteWait(waited time.Duration, offset int64, activity stri
 func (s *fileSession) pump(ctx context.Context, up *upstream) {
 	for {
 		from := s.position
-		err := s.transfer(ctx, up)
+		next, err := s.transfer(ctx, up)
 		up.close()
 		s.recordServed(up.source.Account, s.position-from, s.speed)
+		if next != nil {
+			s.takeOver(next)
+			up = next.up
+			continue
+		}
 		if err == nil || ctx.Err() != nil {
 			s.queue.finish(ctx.Err())
 			return
@@ -294,7 +301,9 @@ func (f *freeRun) speed() int64 {
 	return int64(float64(f.received) / f.waited.Seconds())
 }
 
-func (s *fileSession) transfer(ctx context.Context, up *upstream) error {
+// transfer reads one connection into the read-ahead until the file ends or the connection fails. A connection opened
+// beside a silent one that answered first is returned to play on.
+func (s *fileSession) transfer(ctx context.Context, up *upstream) (*takeover, error) {
 	cfg := s.engine.file
 	buffer := make([]byte, cfg.ChunkSize)
 	detector := slowDetector{window: cfg.SlowWindow}
@@ -307,40 +316,43 @@ func (s *fileSession) transfer(ctx context.Context, up *upstream) error {
 		}
 		switch s.queue.waitRoom(ctx, cfg.ParkAfter) {
 		case roomTimedOut:
-			return errParked
+			return nil, errParked
 		case roomCancelled:
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		timeout := s.gauge.stallTimeout(s.queue.buffered(), cfg.StallTimeout)
 		began := time.Now()
-		n, err := up.read(buffer, timeout)
+		n, next, err := s.readOrHedge(ctx, up, buffer, timeout)
 		run.add(n, time.Since(began))
+		if next != nil {
+			return &takeover{up: next, silent: began}, nil
+		}
 		if n > 0 {
 			s.accept(buffer[:n])
 		}
 		switch {
 		case s.finished():
-			return nil
+			return nil, nil
 		case errors.Is(err, io.EOF) && s.end < 0:
-			return nil
+			return nil, nil
 		case err != nil:
-			return classifyRead(err)
+			return nil, classifyRead(err)
 		}
 		if timeout <= cfg.StallTimeout {
 			if rate, measured := detector.add(n, time.Since(began)); measured {
 				if rate < float64(cfg.SlowMinRate) {
-					return errSlow
+					return nil, errSlow
 				}
 				if err := s.shortOfFilm(rate); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
 		if s.fellBehind(n) {
-			return errBehind
+			return nil, errBehind
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // shortOfFilm reports a provider whose speed, while the proxy waits on it, stays under min_supply of the film's bitrate
@@ -475,17 +487,23 @@ func (s *fileSession) nextRecoverySource(slow bool) (Source, bool) {
 	return order[s.attempts%len(order)], true
 }
 
-func (s *fileSession) reopen(ctx context.Context, source Source, timeout time.Duration) (*upstream, error) {
-	same := source == s.source
+// resumeRequest asks a copy for the rest of the file from the next byte. Another copy also sends the bytes delivered just
+// before it, to prove it holds the same file.
+func (s *fileSession) resumeRequest(source Source, timeout time.Duration) openRequest {
 	from := s.position
-	if !same {
+	if source != s.source {
 		from -= int64(len(s.tail))
 	}
-	up, err := s.engine.open(ctx, openRequest{
+	return openRequest{
 		kind: s.media.Kind, source: source, extension: source.Extension,
 		rangeHeader: rangeHeader(from, s.end), offset: from,
 		timeout: timeout, bufferSize: int(s.engine.file.ChunkSize),
-	})
+	}
+}
+
+func (s *fileSession) reopen(ctx context.Context, source Source, timeout time.Duration) (*upstream, error) {
+	same := source == s.source
+	up, err := s.engine.open(ctx, s.resumeRequest(source, timeout))
 	if err != nil {
 		return nil, err
 	}

@@ -31,6 +31,9 @@ const (
 	Served Kind = "served"
 	// Outrun means another copy answered first while this one held the start of playback up.
 	Outrun Kind = "outrun"
+	// Started marks the first data a viewer received for a channel, or for a title from its beginning: DowntimeMS is how
+	// long that took from the request.
+	Started Kind = "started"
 )
 
 type Event struct {

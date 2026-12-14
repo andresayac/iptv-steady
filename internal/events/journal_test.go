@@ -111,3 +111,24 @@ func TestTeeGivesEveryRecorderTheSameTime(t *testing.T) {
 		t.Fatalf("first = %+v, second = %+v", first, second)
 	}
 }
+
+func TestReportShowsHowLongStartsTookByAccount(t *testing.T) {
+	moment := time.Date(2026, 11, 8, 22, 5, 0, 0, time.Local)
+	var recorded []Event
+	for _, ms := range []int64{900, 1100, 1300, 1500, 9000} {
+		recorded = append(recorded, Event{Time: moment, Kind: Started, Media: "vod", Account: "one", DowntimeMS: ms})
+	}
+	recorded = append(recorded, Event{Time: moment, Kind: Started, Media: "live", Account: "two", DowntimeMS: 2500})
+	var out bytes.Buffer
+	if err := WriteReport(&out, recorded); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "Events: 0,") {
+		t.Fatalf("a start is not a problem to count:\n%s", out.String())
+	}
+	for _, want := range []string{"Starts", "titles    one      5       1.3       9.0          9.0", "channels  two      1       2.5"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("report lacks %q:\n%s", want, out.String())
+		}
+	}
+}

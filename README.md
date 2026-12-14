@@ -30,7 +30,7 @@ IPTV Steady does that reload for you, in seconds, from the exact byte the player
 | Lists take forever to open in your app | **Yes.** They come from memory and are a fraction of the size |
 | The same film appears again and again across accounts | **Mostly.** The same name and year, or the same poster, become one entry |
 | Categories are a mess of repeated names | **Yes.** Rename, join and pin them from the configuration |
-| A live channel cuts out now and then | **Partly.** It reconnects and switches account, but live has no buffer yet |
+| A live channel cuts out now and then | **Partly.** It reconnects in seconds and switches account, but the video between the two connections is lost |
 | A channel is offline at the provider | **Only** if another account carries it. Otherwise you get a quick error instead of a long wait |
 | Your home internet or Wi-Fi is the slow part | **No.** That is between the server and you |
 | Every account fails at the same time | **No.** There is nothing left to switch to |
@@ -47,11 +47,30 @@ When a provider misbehaves during a movie:
 1. The server has already downloaded ahead of the player, up to `file.read_ahead` per stream.
 2. If the provider sends nothing for `file.stall_timeout`, crawls below `file.slow_min_rate`, or with little video left sends less than the film needs, the connection is dropped and reopened at the exact next byte. The player keeps consuming the buffer. How long silence is tolerated follows the buffer: less when it is almost empty, more when it is full.
 
+   With `file.reserve.hedge_after` set and the viewer about to run out of video, a connection silent that long is not waited out: the same copy opens again beside it at the next byte, if its account has a place to spare, and whichever sends first plays on. The other is closed.
+
    What the film needs is its size over the running time the provider gives in its details, so a provider sending half of it is caught even once the buffer is empty and the player can only take what arrives. Without a running time, the proxy compares with what the player consumes. After slowness, a copy that is the same file on another account is tried before reconnecting to the slow one.
 3. If that account keeps failing, playback continues on another account whose file has the same size and matches the last bytes delivered.
 4. Without an identical copy, the proxy keeps trying for `file.recovery_budget` and then closes the stream, so the player shows an error instead of hanging forever.
 
 A failed title never splices a different file into a stream, because the result would be corrupt.
+
+### Accounts at their connection limit
+
+Providers allow a few connections per account, and many keep counting a connection for some seconds after it closes. A player that opens a title, reads the index at its end and then seeks, or a TV that reopens a channel, can find the account full and be refused.
+
+- With `upstream.busy_wait` set, a provider that answers it is busy is asked again after the wait it gives, instead of the start failing. Busy answers are HTTP 429, 503 and 509, and a channel that answers nothing at all. Meanwhile copies on other accounts go first, and busy answers never open the circuit breaker.
+- An account's `release_lag` tells how long its provider keeps counting a closed connection. Until then the connection still takes one of the account's places, so a new one waits for its place rather than being refused. The account's places are its `max_connections`, or what its provider reports.
+- When the provider counts more connections than this server holds, the log says so: `account connections` shows both whenever they change. A line shared with other people shows up there.
+
+### Live channels
+
+- A channel silent for `live.stall_timeout` is reopened, on its account or on another that carries it, for up to `live.reconnect_budget`. Players hold only a few seconds of live video, so the example waits 5 seconds.
+- Everyone watching a channel shares one provider connection. A second viewer of a channel already playing starts at once and takes no place on the account.
+- With `live.linger`, that connection stays open for a while after the last viewer leaves. A TV that reopens the channel, or a viewer who zaps away and comes back, starts at once without opening a new connection, which the provider might refuse while it still counts the old one. When another stream needs the account's place, the idle channel gives it up first.
+- With `live.backlog`, a viewer who joins a channel already playing first receives that much of its latest video, so the player fills its buffer at once.
+- A reconnection never splits an MPEG-TS packet: the old connection's last partial packet is dropped and the new one starts at a packet boundary. The video between the two connections is lost, because live cannot resume at a byte.
+- A viewer who falls far behind the channel is dropped, so it never holds the others back. Its player reconnects.
 
 ### Which copy plays first
 
@@ -155,6 +174,8 @@ Hour
 
 An interruption is a problem with the provider, and most are repaired without the viewer noticing. A pause is time the player spent waiting with nothing left to receive. `interrupted/GB` compares accounts fairly, whichever one carries the most traffic.
 
+A `Starts` table follows, by account: how long viewers waited for the first data of a channel, or of a title played from its beginning. It shows the median, the time 90% of starts stay under, and the slowest.
+
 The report ends with the ranking the server uses right now: for movies and for channels, each account's recent GB, seconds of waiting per GB, and the points it adds to its copies at each hour of the day. For movies, it also shows the speed each account usually sends at. An account that has not played yet shows full points, and no speed until it has played 3 films.
 
 | Command | Purpose |
@@ -209,8 +230,8 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 | Section | Controls |
 |---|---|
 | `file` | Movies and episodes: read-ahead, racing slow starts, stall detection, reactions by buffered video, retries, recovery budget |
-| `live` | Channels: stall detection and reconnection |
-| `upstream` | Timeouts, account polling, circuit breaker |
+| `live` | Channels: stall detection, reconnection, and the connection viewers share (`linger`, `backlog`) |
+| `upstream` | Timeouts, account polling, circuit breaker, how long to wait for an account that is busy for a moment |
 | `catalog.filters` | What to hide. Adult content is blocked by default |
 | `catalog.original_names` | Keep names and categories as providers send them |
 | `catalog.merge` | Which sections join the copies of a title into one entry, and whether channels join across accounts |
@@ -404,7 +425,7 @@ accounts:
 - A provider failure can only be hidden while another attempt succeeds. If every account fails at once, playback stops.
 - Problems between this server and the viewer are outside its reach. On Linux, enabling BBR helps over long distances:
   `sysctl -w net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr`.
-- Live channels reconnect and switch accounts, but have no buffer yet.
+- Live channels reconnect and switch accounts, but play without a delay buffer: the video between two connections is lost, and a pause longer than the player's own buffer shows.
 - Channels requested as HLS, or that answer a `.ts` request with an HLS playlist, are redirected to the provider. That exposes its address to the player and leaves those channels without account switching. Providers that only offer HLS should publish `sections: [vod, series]`.
 - Identity is based on names, years and posters. The same film under unrelated names stays duplicated. Channels join when their names match within a category, and a + after a word counts, so *Win Sports+* stays apart from *Win Sports*.
 - A title appears only in the first category its provider gives it, even when the provider lists it in several.
@@ -418,7 +439,7 @@ This software provides no content: you are responsible for your accounts and for
 
 ## Planned
 
-- A buffer and a full HLS relay for live channels
+- A delay buffer and a full HLS relay for live channels
 - Optional TMDB enrichment: posters, clean names and joining translated titles
 - A web panel
 

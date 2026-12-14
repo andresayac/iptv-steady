@@ -67,6 +67,8 @@ type Engine struct {
 	sizes    *ttlcache.Cache[int64]
 	// measuring holds the films whose copies are being measured, so that one is measured once at a time.
 	measuring sync.Map
+	// channels holds the channels being relayed, each shared by everyone watching it.
+	channels channels
 }
 
 // NewEngine takes a nil ranker to keep the catalog's order: quality first, then accounts as configured.
@@ -91,6 +93,11 @@ func (e *Engine) markDead(kind xtream.Kind, source Source) {
 	e.dead.Set(sourceKey(kind, source), struct{}{}, e.file.DeadLinkTTL)
 }
 
+func (e *Engine) isDead(kind xtream.Kind, source Source) bool {
+	_, dead := e.dead.Get(sourceKey(kind, source))
+	return dead
+}
+
 func (e *Engine) rememberSize(kind xtream.Kind, source Source, total int64) {
 	if total >= 0 {
 		e.sizes.Set(sourceKey(kind, source), total, e.file.StickyTTL)
@@ -103,7 +110,8 @@ func (e *Engine) holdsOtherFile(kind xtream.Kind, source Source, total int64) bo
 	return found && total >= 0 && known != total
 }
 
-// ordered puts healthy accounts first, then busy, then failing or refused ones, and known dead links last. Within each group the best copy leads.
+// ordered puts healthy accounts first, then full or busy ones, then failing or refused ones, and known dead links last.
+// Within each group the best copy leads.
 func (e *Engine) ordered(media Media, preferred *Source) []Source {
 	var ready, busy, blocked, dead []Source
 	for _, source := range media.Sources {
@@ -111,13 +119,12 @@ func (e *Engine) ordered(media Media, preferred *Source) []Source {
 		if account == nil {
 			continue
 		}
-		_, isDead := e.dead.Get(sourceKey(media.Kind, source))
 		switch {
-		case isDead:
+		case e.isDead(media.Kind, source):
 			dead = append(dead, source)
 		case account.Blocked() || account.Refused():
 			blocked = append(blocked, source)
-		case account.Full():
+		case account.Full() || account.Busy():
 			busy = append(busy, source)
 		default:
 			ready = append(ready, source)
@@ -260,11 +267,7 @@ func (e *Engine) qualityMargin() int {
 // available reports whether a copy can be opened now without waiting for its account.
 func (e *Engine) available(kind xtream.Kind, source Source) bool {
 	account := e.pool.Get(source.Account)
-	if account == nil || account.Blocked() || account.Refused() || account.Full() {
-		return false
-	}
-	_, isDead := e.dead.Get(sourceKey(kind, source))
-	return !isDead
+	return account != nil && !account.Blocked() && !account.Refused() && !account.Full() && !account.Busy() && !e.isDead(kind, source)
 }
 
 func (e *Engine) streamURL(kind xtream.Kind, source Source, extension string) string {
