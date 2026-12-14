@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -109,6 +111,22 @@ func (s *stand) get(address string) (int, http.Header, []byte) {
 		s.t.Fatal(err)
 	}
 	return response.StatusCode, response.Header, body
+}
+
+func (s *stand) guideURL() string {
+	return fmt.Sprintf("%s/xmltv.php?username=%s&password=%s", s.front.URL, testkit.ViewerName, testkit.ViewerPassword)
+}
+
+func (s *stand) listings(action string, extra ...string) []map[string]any {
+	s.t.Helper()
+	_, _, body := s.get(s.api(action, extra...))
+	var answer struct {
+		Listings []map[string]any `json:"epg_listings"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		s.t.Fatalf("%s: %v in %s", action, err, body)
+	}
+	return answer.Listings
 }
 
 func (s *stand) rows(action string, extra ...string) []map[string]any {
@@ -518,22 +536,27 @@ func TestPlaylistPointsToTheProxy(t *testing.T) {
 	}
 }
 
-func TestGuideComesFromTheFirstAccountWithProgrammes(t *testing.T) {
+func TestGuideJoinsTheGuidesOfEveryAccount(t *testing.T) {
 	const (
 		missing  = `<html><head><title>XC_VM - Debug Mode</title></head><body><div class="notfound-404"><h1>XC_VM</h1><h2>EPG_FILE_MISSING</h2></div><p>Cached EPG files are missing.</p></body></html>`
 		channels = `<?xml version="1.0" encoding="utf-8" ?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv generator-info-name="panel"><channel id=""><display-name>RTK 1</display-name></channel></tv>`
-		full     = `<?xml version="1.0" encoding="utf-8" ?><tv><channel id="one.co"><display-name>One</display-name></channel><programme start="20261114120000 +0000" stop="20261114130000 +0000" channel="one.co"><title>News</title></programme></tv>`
+		full     = `<?xml version="1.0" encoding="utf-8" ?><tv><channel id="one.co"><display-name>One</display-name></channel><programme start="20261114120000 +0000" stop="20261114130000 +0000" channel="one.co"><title>News</title><category>Noticias</category></programme></tv>`
 		latin1   = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<tv><channel id=\"es\"><display-name>Espa\xf1a & Co</display-name></channel><programme channel=\"es\"><title>Noticias</title></programme></tv>"
+		first    = `<tv><channel id="shared.co"><display-name>Shared</display-name></channel><programme start="20261114120000 +0000" stop="20261114130000 +0000" channel="shared.co"><title>First</title></programme></tv>`
+		second   = `<tv><channel id="shared.co"><display-name>Shared</display-name></channel><channel id="two.co"><display-name>Two</display-name></channel><programme start="20261114120000 +0000" stop="20261114130000 +0000" channel="shared.co"><title>Second</title></programme><programme start="20261114120000 +0000" stop="20261114130000 +0000" channel="two.co"><title>Other</title></programme></tv>`
 	)
 	cases := []struct {
-		name   string
-		guides []string // an empty guide answers 404
-		want   string   // an empty want expects no guide at all
+		name    string
+		guides  []string // an empty guide answers 404
+		want    []string // nothing wanted expects no guide at all
+		without []string
 	}{
-		{"error pages and guides without programmes are skipped", []string{"", missing, channels, full, latin1}, full},
-		{"a guide players read despite its faults is kept", []string{missing, latin1}, latin1},
-		{"a compressed guide passes as it came", []string{channels, gzipText(t, full)}, gzipText(t, full)},
-		{"no account holds a guide", []string{"", missing, channels}, ""},
+		{"error pages and guides without programmes are skipped", []string{"", missing, channels, full, latin1},
+			[]string{`<channel id="one.co"><display-name>One</display-name></channel>`, `<category>Noticias</category>`, "España", "<title>Noticias</title>"}, []string{"RTK 1", "XC_VM"}},
+		{"a compressed guide is read", []string{channels, gzipText(t, full)}, []string{"<title>News</title>"}, nil},
+		{"a channel takes its programmes from the first guide that has them", []string{first, second},
+			[]string{"<title>First</title>", "<title>Other</title>", `<channel id="two.co">`}, []string{"<title>Second</title>"}},
+		{"no account holds a guide", []string{"", missing, channels}, nil, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -544,18 +567,92 @@ func TestGuideComesFromTheFirstAccountWithProgrammes(t *testing.T) {
 				panels = append(panels, panel)
 			}
 			s := newStand(t, panels...)
-			address := fmt.Sprintf("%s/xmltv.php?username=%s&password=%s", s.front.URL, testkit.ViewerName, testkit.ViewerPassword)
 
-			status, _, body := s.get(address)
+			status, _, body := s.get(s.guideURL())
 
-			switch {
-			case c.want == "" && status != http.StatusBadGateway:
-				t.Fatalf("status %d, want 502: %q", status, body)
-			case c.want != "" && (status != http.StatusOK || string(body) != c.want):
-				t.Fatalf("status %d: %q", status, body)
+			text := string(body)
+			if len(c.want) == 0 {
+				if status != http.StatusBadGateway {
+					t.Fatalf("status %d, want 502: %q", status, text)
+				}
+				return
+			}
+			if status != http.StatusOK || !strings.HasPrefix(text, `<?xml version="1.0" encoding="UTF-8"?>`) {
+				t.Fatalf("status %d: %q", status, text)
+			}
+			for _, want := range c.want {
+				if strings.Count(text, want) != 1 {
+					t.Fatalf("guide should hold %q once: %s", want, text)
+				}
+			}
+			for _, unwanted := range c.without {
+				if strings.Contains(text, unwanted) {
+					t.Fatalf("guide should not hold %q: %s", unwanted, text)
+				}
 			}
 		})
 	}
+}
+
+func TestPlayersAskingForAChannelsNextProgrammesGetThemFromTheJoinedGuide(t *testing.T) {
+	now := time.Now().UTC()
+	at := func(offset time.Duration) string { return now.Add(offset).Format("20060102150405 -0700") }
+	programme := func(title string, from, to time.Duration) string {
+		return fmt.Sprintf(`<programme start="%s" stop="%s" channel="caracol.co"><title lang="es">%s</title><desc>About %s</desc></programme>`, at(from), at(to), title, title)
+	}
+	withGuide, withoutGuide := testkit.NewPanel(t), testkit.NewPanel(t)
+	withGuide.SetGuide(`<tv><channel id="caracol.co"><display-name>Caracol</display-name></channel>` +
+		programme("Ended", -2*time.Hour, -time.Hour) + programme("Now", -30*time.Minute, 30*time.Minute) +
+		programme("Next", 30*time.Minute, 90*time.Minute) + programme("Later", 90*time.Minute, 150*time.Minute) + `</tv>`)
+	withGuide.SetList("get_live_categories", `[{"category_id":"1","category_name":"News"}]`)
+	withGuide.SetList("get_live_streams", `[{"name":"Other","stream_id":"9","category_id":"1"}]`)
+	// This account has no guide, and its own channel names a guide id only the other account's guide holds.
+	withoutGuide.SetList("get_live_categories", `[{"category_id":"1","category_name":"Colombia"}]`)
+	withoutGuide.SetList("get_live_streams", `[{"name":"Caracol","stream_id":"7","category_id":"1","epg_channel_id":"caracol.co"}]`)
+	s := newStand(t, withoutGuide, withGuide)
+	s.sync()
+	var channel string
+	for _, row := range s.rows("get_live_streams") {
+		if row["name"] == "Caracol" {
+			channel = id(row["stream_id"])
+		}
+	}
+	if status, _, _ := s.get(s.guideURL()); status != http.StatusOK {
+		t.Fatalf("guide status %d", status)
+	}
+
+	short := s.listings("get_short_epg", "stream_id", channel, "limit", "2")
+
+	var titles []string
+	for _, listing := range short {
+		title, _ := base64.StdEncoding.DecodeString(listing["title"].(string))
+		titles = append(titles, string(title))
+	}
+	if !slices.Equal(titles, []string{"Now", "Next"}) {
+		t.Fatalf("short guide = %v, want the programme on now and the next one", titles)
+	}
+	if start := listing(t, short[0], "start_timestamp"); start != strconv.FormatInt(now.Add(-30*time.Minute).Unix(), 10) {
+		t.Fatalf("start_timestamp = %s", start)
+	}
+	table := s.listings("get_simple_data_table", "stream_id", channel)
+	playing := 0
+	for _, listing := range table {
+		if listing["now_playing"] == float64(1) {
+			playing++
+		}
+	}
+	if len(table) != 4 || playing != 1 {
+		t.Fatalf("data table has %d programmes, %d playing now; want all 4, one playing", len(table), playing)
+	}
+}
+
+func listing(t *testing.T, entry map[string]any, field string) string {
+	t.Helper()
+	value, ok := entry[field].(string)
+	if !ok {
+		t.Fatalf("listing has no %s: %v", field, entry)
+	}
+	return value
 }
 
 func gzipText(t *testing.T, text string) string {

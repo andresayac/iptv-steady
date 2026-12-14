@@ -1,113 +1,70 @@
 package httpapi
 
 import (
-	"bufio"
-	"bytes"
-	"compress/gzip"
-	"encoding/xml"
-	"errors"
-	"fmt"
-	"io"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
-	"iptv-steady/internal/accounts"
+	"iptv-steady/internal/guide"
 )
 
-// guideProbeLimit bounds what is held while judging a guide. Channels come before programmes, so a
-// guide naming more channels than fit here is served without looking further.
-const guideProbeLimit = 8 << 20
+// guideRefresh is how often the accounts' guides are read again. Panels renew theirs about once a day.
+const guideRefresh = 6 * time.Hour
 
-var (
-	errNotGuide     = errors.New("answer is not an XMLTV guide")
-	errNoProgrammes = errors.New("guide holds no programme")
-)
+// shortGuideLimit is how many programmes get_short_epg returns when the player does not say, as panels do.
+const shortGuideLimit = 4
 
 func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
 	if s.authenticate(r.FormValue("username"), r.FormValue("password")) == nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	for _, account := range s.pool.All() {
-		head, rest, err := s.openGuide(r, account)
-		if err != nil {
-			slog.Warn("guide skipped", "error", account.Client.Sanitize(err))
-			continue
-		}
-		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-		_, _ = w.Write(head)
-		_, _ = io.Copy(w, rest)
-		rest.Close()
+	g, err := s.guides.Get(r.Context())
+	if err != nil {
+		slog.Warn("guide unavailable", "error", err)
+		http.Error(w, "guide unavailable", http.StatusBadGateway)
 		return
 	}
-	http.Error(w, "guide unavailable", http.StatusBadGateway)
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	_, _ = w.Write(g.Document())
 }
 
-// openGuide asks an account for its guide and, when it holds one, returns the part read to judge it
-// followed by the rest of the answer, still unread.
-func (s *Server) openGuide(r *http.Request, account *accounts.Account) ([]byte, io.ReadCloser, error) {
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, account.Client.GuideURL(), nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	request.Header.Set("User-Agent", s.pool.UserAgent())
-	response, err := s.pool.APIClient().Do(request)
-	if err != nil {
-		return nil, nil, err
-	}
-	if response.StatusCode != http.StatusOK {
-		response.Body.Close()
-		return nil, nil, fmt.Errorf("guide: HTTP %d", response.StatusCode)
-	}
-	head, err := probeGuide(response.Body)
-	if err != nil {
-		response.Body.Close()
-		return nil, nil, fmt.Errorf("%w (%s)", err, response.Header.Get("Content-Type"))
-	}
-	return head, response.Body, nil
-}
-
-// probeGuide reads the start of an answer and returns those bytes once they show a guide worth
-// serving. A panel whose guide is missing still answers 200, with an HTML page (XC_VM says
-// EPG_FILE_MISSING), and some panels publish a guide that names channels but holds no programme.
-// Passing either on would leave the player without a guide while another account has one.
-func probeGuide(body io.Reader) ([]byte, error) {
-	var seen bytes.Buffer
-	raw := bufio.NewReader(io.TeeReader(io.LimitReader(body, guideProbeLimit), &seen))
-	var text io.Reader = raw
-	// Some panels send the guide compressed without saying so; it is passed on as it came.
-	if magic, _ := raw.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
-		unpacked, err := gzip.NewReader(raw)
-		if err != nil {
-			return nil, errNotGuide
+// writeListings answers get_short_epg and get_simple_data_table from the joined guide as panels do: titles and
+// descriptions in base64, times in the server's zone and in Unix seconds.
+func writeListings(w http.ResponseWriter, g *guide.Guide, channel, action, limit string) {
+	now := time.Now()
+	programmes := g.Programmes(channel)
+	if action == "get_short_epg" {
+		count, err := strconv.Atoi(limit)
+		if err != nil || count <= 0 {
+			count = shortGuideLimit
 		}
-		text = unpacked
+		programmes = g.Next(channel, now, count)
 	}
-	decoder := xml.NewDecoder(text)
-	decoder.Strict = false
-	// Only element names are read, and they are ASCII whatever encoding the guide declares.
-	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
-	inGuide := false
-	for {
-		token, err := decoder.Token()
-		switch {
-		case err == io.EOF && inGuide && seen.Len() < guideProbeLimit:
-			return nil, errNoProgrammes
-		case err != nil && inGuide:
-			// Too many channels to keep looking, or a fault in the XML that players read past.
-			return seen.Bytes(), nil
-		case err != nil:
-			return nil, errNotGuide
+	listings := make([]map[string]any, 0, len(programmes))
+	for i, p := range programmes {
+		listing := map[string]any{
+			"id":              strconv.Itoa(i + 1),
+			"epg_id":          "0",
+			"channel_id":      channel,
+			"lang":            p.Language,
+			"title":           base64.StdEncoding.EncodeToString([]byte(p.Title)),
+			"description":     base64.StdEncoding.EncodeToString([]byte(p.Description)),
+			"start":           p.Start.Local().Format(time.DateTime),
+			"end":             p.Stop.Local().Format(time.DateTime),
+			"start_timestamp": strconv.FormatInt(p.Start.Unix(), 10),
+			"stop_timestamp":  strconv.FormatInt(p.Stop.Unix(), 10),
 		}
-		start, isStart := token.(xml.StartElement)
-		switch {
-		case !isStart:
-		case !inGuide && start.Name.Local != "tv":
-			return nil, errNotGuide
-		case !inGuide:
-			inGuide = true
-		case start.Name.Local == "programme":
-			return seen.Bytes(), nil
+		if action == "get_simple_data_table" {
+			playing := 0
+			if !now.Before(p.Start) && now.Before(p.Stop) {
+				playing = 1
+			}
+			listing["now_playing"], listing["has_archive"] = playing, 0
 		}
+		listings = append(listings, listing)
 	}
+	writeJSON(w, map[string]any{"epg_listings": listings})
 }

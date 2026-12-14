@@ -133,6 +133,11 @@ func (s *Server) handleSeriesInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request, action string) {
 	if title := s.catalog.Find(xtream.Live, parseID(r.FormValue("stream_id"))); title != nil {
+		// The joined guide knows channels whose own account has no guide, or one pointing at another channel.
+		if g := s.guides.Current(); g != nil && title.EPG != "" && g.Has(title.EPG) {
+			writeListings(w, g, title.EPG, action, r.FormValue("limit"))
+			return
+		}
 		for _, version := range title.Copies {
 			params := url.Values{"stream_id": {version.ID}}
 			if limit := r.FormValue("limit"); limit != "" {

@@ -19,6 +19,7 @@ import (
 	"iptv-steady/internal/accounts"
 	"iptv-steady/internal/catalog"
 	"iptv-steady/internal/config"
+	"iptv-steady/internal/guide"
 	"iptv-steady/internal/relay"
 	"iptv-steady/internal/xtream"
 )
@@ -29,10 +30,11 @@ type Server struct {
 	pool    *accounts.Pool
 	engine  *relay.Engine
 	details *Details
+	guides  *guide.Store
 }
 
 func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engine *relay.Engine) *Server {
-	return &Server{cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool)}
+	return &Server{cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool), guides: guide.NewStore(pool, guideRefresh)}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -84,6 +86,7 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: s.cfg.Server.ReadHeaderTimeout,
 		IdleTimeout:       s.cfg.Server.IdleTimeout,
 	}
+	go s.guides.Run(ctx)
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), s.cfg.Server.ShutdownTimeout)

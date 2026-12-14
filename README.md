@@ -392,7 +392,7 @@ accounts:
 - Channels requested as HLS, or that answer a `.ts` request with an HLS playlist, are redirected to the provider. That exposes its address to the player and leaves those channels without account switching. Providers that only offer HLS should publish `sections: [vod, series]`.
 - Identity is based on names, years and posters. The same film under unrelated names stays duplicated. Channels join when their names match within a category, and a + after a word counts, so *Win Sports+* stays apart from *Win Sports*.
 - A title appears only in the first category its provider gives it, even when the provider lists it in several.
-- The guide comes from the first account whose guide lists programmes; an error page or a guide without programmes sends the request to the next account. Guides are not merged, so a channel whose guide id that account does not list shows no programmes. Catch-up is not supported.
+- The guide at `/xmltv.php` joins the guides of every account whose guide lists programmes, read again every 6 hours. A channel takes its programmes from the first account whose guide has them, and an account whose guide fails keeps its last good one. Players asking for a channel's next programmes get them from that guide too. A channel shows programmes only when its guide id is in one of those guides. Catch-up is not supported.
 
 ## Scale
 
