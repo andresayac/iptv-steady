@@ -32,11 +32,12 @@ type Server struct {
 	engine  *relay.Engine
 	details *Details
 	guides  *guide.Store
+	devices *devices
 	started time.Time
 }
 
 func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engine *relay.Engine) *Server {
-	return &Server{cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool), guides: guide.NewStore(pool, guideRefresh), started: time.Now()}
+	return &Server{cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool), guides: guide.NewStore(pool, guideRefresh), devices: newDevices(), started: time.Now()}
 }
 
 func (s *Server) Handler() http.Handler {

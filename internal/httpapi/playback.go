@@ -46,6 +46,11 @@ func (s *Server) play(kind xtream.Kind) http.HandlerFunc {
 			return
 		}
 		viewer := s.viewer(r, user)
+		leave, admitted := s.admit(w, r, user, viewer, media)
+		if !admitted {
+			return
+		}
+		defer leave()
 		switch {
 		case kind != xtream.Live:
 			s.engine.ServeFile(w, r, viewer, media)
@@ -82,7 +87,24 @@ func (s *Server) playPart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	s.engine.ServeHLSPart(w, r, s.viewer(r, user), r.PathValue("part"))
+	viewer := s.viewer(r, user)
+	leave, admitted := s.admit(w, r, user, viewer, relay.Media{Kind: xtream.Live})
+	if !admitted {
+		return
+	}
+	defer leave()
+	s.engine.ServeHLSPart(w, r, viewer, r.PathValue("part"))
+}
+
+// admit holds the request's device among the user's for as long as the stream lasts. When the user already plays on as
+// many devices as max_connections allows, it turns the request away itself.
+func (s *Server) admit(w http.ResponseWriter, r *http.Request, user *config.User, viewer relay.Viewer, media relay.Media) (func(), bool) {
+	leave, admitted := s.devices.enter(user.Username, user.MaxConnections, device{address: clientAddress(r), player: r.UserAgent()})
+	if !admitted {
+		s.engine.TurnAway(viewer, media, fmt.Sprintf("already playing on %d devices, the most this login allows", user.MaxConnections))
+		http.Error(w, "this login already plays on as many devices as it may", http.StatusForbidden)
+	}
+	return leave, admitted
 }
 
 func (s *Server) media(ctx context.Context, kind xtream.Kind, id int64) (relay.Media, bool) {

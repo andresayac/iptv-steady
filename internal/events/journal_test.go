@@ -139,6 +139,7 @@ func TestReportShowsWhatEachUserReceived(t *testing.T) {
 		{Time: moment, Kind: Watched, User: "ana", Media: "vod", Bytes: 1_500_000_000, DurationMS: 1_800_000},
 		{Time: moment, Kind: Watched, User: "ana", Media: "vod", Bytes: 500_000_000, DurationMS: 1_800_000},
 		{Time: moment, Kind: Watched, User: "luis", Media: "live", Bytes: 250_000_000, DurationMS: 7_200_000},
+		{Time: moment, Kind: OverLimit, User: "luis", Media: "live"},
 	}
 	var out bytes.Buffer
 	if err := WriteReport(&out, recorded); err != nil {
@@ -147,7 +148,7 @@ func TestReportShowsWhatEachUserReceived(t *testing.T) {
 	if !strings.HasPrefix(out.String(), "Events: 0,") {
 		t.Fatalf("viewing is not a problem to count:\n%s", out.String())
 	}
-	for _, want := range []string{"Viewers", "ana   vod    2         2.00         1.0", "luis  live   1         0.25         2.0"} {
+	for _, want := range []string{"Viewers", "ana   vod    2         2.00         1.0    0", "luis  live   1         0.25         2.0    1"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("report lacks %q:\n%s", want, out.String())
 		}

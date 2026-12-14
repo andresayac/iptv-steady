@@ -305,6 +305,13 @@ type playback struct {
 	media  Media
 }
 
+// TurnAway records a device refused before anything played, because its user already played on as many devices as
+// allowed.
+func (e *Engine) TurnAway(viewer Viewer, media Media, detail string) {
+	p := playback{engine: e, viewer: viewer, media: media}
+	p.record(events.Event{Kind: events.OverLimit, Detail: detail})
+}
+
 func (p *playback) record(event events.Event) {
 	event.User, event.Player = p.viewer.User, p.viewer.Player
 	event.Media, event.TitleID, event.Title = string(p.media.Kind), p.media.TitleID, p.media.Title

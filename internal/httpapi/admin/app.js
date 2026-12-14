@@ -16,6 +16,7 @@ const KINDS = {
   dead_link: { label: 'Dead link', level: 'serious' },
   starved: { label: 'Viewer paused', level: 'warning' },
   rejected: { label: 'Refused', level: 'warning' },
+  over_limit: { label: 'Over user limit', level: 'warning' },
   outrun: { label: 'Outrun', level: 'warning' },
   parked: { label: 'Parked', level: 'neutral' },
   switched_copy: { label: 'Switched copy', level: 'neutral' },
@@ -24,7 +25,7 @@ const KINDS = {
   served: { label: 'Served', level: 'neutral' },
   watched: { label: 'Watched', level: 'neutral' },
 };
-const PROBLEMS = ['gave_up', 'stalled', 'slow', 'dropped', 'dead_link', 'starved', 'rejected', 'outrun', 'switched_copy'];
+const PROBLEMS = ['gave_up', 'over_limit', 'stalled', 'slow', 'dropped', 'dead_link', 'starved', 'rejected', 'outrun', 'switched_copy'];
 const ICONS = { good: '✓', warning: '!', serious: '!', critical: '✕', neutral: '•' };
 const MEDIA = { live: 'Channel', vod: 'Film', series: 'Episode' };
 

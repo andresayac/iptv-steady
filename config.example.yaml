@@ -12,6 +12,8 @@ data_dir: data
 users:
   - username: ${PROXY_USER}
     password: ${PROXY_PASSWORD}
+    # How many devices may play at once on this login; 0 for no limit. A device is a player at an address, however
+    # many requests it opens, and keeps its place 30 seconds after its last stream ends.
     max_connections: 5
 
 # The panel at /admin: who watches what, accounts, usage and problems. Without a login it is off.

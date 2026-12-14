@@ -73,7 +73,7 @@ func (s *Server) writeLogin(w http.ResponseWriter, r *http.Request, user *config
 	writeJSON(w, map[string]any{
 		"user_info": map[string]any{
 			"username": user.Username, "password": user.Password, "message": "", "auth": 1, "status": "Active", "exp_date": s.latestExpiry(),
-			"is_trial": "0", "active_cons": "0", "created_at": "0", "max_connections": strconv.Itoa(user.MaxConnections), "allowed_output_formats": []string{"ts"},
+			"is_trial": "0", "active_cons": strconv.Itoa(s.devices.count(user.Username)), "created_at": "0", "max_connections": strconv.Itoa(user.MaxConnections), "allowed_output_formats": []string{"ts"},
 		},
 		"server_info": map[string]any{
 			"url": base.Hostname(), "port": port, "https_port": httpsPort, "server_protocol": base.Scheme, "rtmp_port": "", "timezone": "UTC",

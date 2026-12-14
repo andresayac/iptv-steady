@@ -36,6 +36,8 @@ const (
 	Started Kind = "started"
 	// Watched closes a viewer's request: Bytes is what the viewer received and DurationMS how long the request lasted.
 	Watched Kind = "watched"
+	// OverLimit means a device was turned away because its user already played on as many devices as allowed.
+	OverLimit Kind = "over_limit"
 )
 
 type Event struct {

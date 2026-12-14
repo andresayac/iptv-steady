@@ -174,7 +174,7 @@ Hour
 
 An interruption is a problem with the provider, and most are repaired without the viewer noticing. A pause is time the player spent waiting with nothing left to receive. `interrupted/GB` compares accounts fairly, whichever one carries the most traffic.
 
-A `Starts` table follows, by account: how long viewers waited for the first data of a channel, or of a title played from its beginning. It shows the median, the time 90% of starts stay under, and the slowest. A `Viewers` table shows what each user received and for how long, by section.
+A `Starts` table follows, by account: how long viewers waited for the first data of a channel, or of a title played from its beginning. It shows the median, the time 90% of starts stay under, and the slowest. A `Viewers` table shows what each user received and for how long, by section, and how many times a device was turned away over the user's `max_connections`.
 
 The report ends with the ranking the server uses right now: for movies and for channels, each account's recent GB, seconds of waiting per GB, and the points it adds to its copies at each hour of the day. For movies, it also shows the speed each account usually sends at. An account that has not played yet shows full points, and no speed until it has played 3 films.
 
@@ -245,6 +245,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 
 | Section | Controls |
 |---|---|
+| `users` | Who may connect, and on how many devices each may play at once (`max_connections`, 0 for no limit). A device is a player at one address: zapping or the many requests of one film count once. A device keeps its place 30 seconds after its last stream ends, so a player that reopens is never shut out, and a device over the limit gets HTTP 403. Behind a reverse proxy, pass the viewer's address in `X-Real-IP` |
 | `admin` | The login of the panel at `/admin`. Without one the panel is off |
 | `file` | Movies and episodes: read-ahead, racing slow starts, stall detection, reactions by buffered video, retries, recovery budget |
 | `live` | Channels: stall detection, reconnection, and the connection viewers share (`linger`, `backlog`) |

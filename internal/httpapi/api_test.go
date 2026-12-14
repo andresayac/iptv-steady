@@ -862,6 +862,58 @@ func listedIn(playlist string) []string {
 	return addresses
 }
 
+func TestALoginPlaysOnNoMoreDevicesThanItsMaxConnections(t *testing.T) {
+	panel := testkit.NewPanel(t)
+	panel.SetList("get_live_categories", `[{"category_id":"1","category_name":"News"}]`)
+	panel.SetList("get_live_streams", `[{"name":"News One","stream_id":"7","category_id":"1"},{"name":"News Two","stream_id":"8","category_id":"1"}]`)
+	panel.AddChannel("7")
+	panel.AddChannel("8")
+	cfg := testkit.Config(t, panel)
+	cfg.Users[0].MaxConnections = 1
+	s := standFor(t, cfg)
+	s.sync()
+	channels := s.rows("get_live_streams")
+	watch := func(channel any, address, player string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, s.streamURL("live", id(channel), "ts"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-Real-IP", address)
+		request.Header.Set("User-Agent", player)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { response.Body.Close() })
+		return response
+	}
+
+	tv := watch(channels[0]["stream_id"], "203.0.113.7", "tv")
+	if _, err := io.ReadFull(tv.Body, make([]byte, 10_000)); tv.StatusCode != http.StatusOK || err != nil {
+		t.Fatalf("the first device: status %d, %v", tv.StatusCode, err)
+	}
+
+	if phone := watch(channels[1]["stream_id"], "198.51.100.4", "phone"); phone.StatusCode != http.StatusForbidden {
+		t.Fatalf("a second device on a login that allows one: status %d", phone.StatusCode)
+	}
+	if !s.recorder.has(events.OverLimit) {
+		t.Fatal("the device turned away was not recorded")
+	}
+	if zap := watch(channels[1]["stream_id"], "203.0.113.7", "tv"); zap.StatusCode != http.StatusOK {
+		t.Fatalf("the device already playing could not open another channel: status %d", zap.StatusCode)
+	}
+	_, _, body := s.get(s.api(""))
+	var login struct {
+		UserInfo struct {
+			ActiveConnections string `json:"active_cons"`
+		} `json:"user_info"`
+	}
+	if err := json.Unmarshal(body, &login); err != nil || login.UserInfo.ActiveConnections != "1" {
+		t.Fatalf("login reports %q active connections (%v)", login.UserInfo.ActiveConnections, err)
+	}
+}
+
 func TestMovieTooSlowForItsBitrateMovesToAnIdenticalCopy(t *testing.T) {
 	content := testkit.Content(8 << 20)
 	first, path := libraryPanel(t, "10", content)
