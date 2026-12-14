@@ -214,6 +214,10 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 	r.poster = b.names.posterKey(stream.Artwork(kind))
 	r.categoryOrigin = b.categories[kind].origin(category)
 	r.categoryKey, r.categoryShown = b.categories[kind].identify(category)
+	// A move by name keeps categoryOrigin, so the title keeps its number.
+	if named, found := b.categories[kind].named(foldedName); found {
+		r.categoryKey, r.categoryShown = b.categories[kind].identify(named)
+	}
 	r.categoryPosition = listed.position
 	r.score, r.label = evaluateTraits(b.traits, foldedName+" | "+foldedCategory)
 	return r

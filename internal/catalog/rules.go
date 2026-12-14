@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -85,6 +86,12 @@ type categorizer struct {
 	uppercase  map[string]bool
 	aliases    map[string]string
 	pinned     []*regexp.Regexp
+	byName     []namedCategory
+}
+
+type namedCategory struct {
+	pattern  *regexp.Regexp
+	category string
 }
 
 func newCategorizer(cfg config.Categories, original bool) (*categorizer, error) {
@@ -92,7 +99,28 @@ func newCategorizer(cfg config.Categories, original bool) (*categorizer, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &categorizer{original: original, fallback: cfg.Fallback, noise: wordSet(cfg.NoiseWords), dropNumber: cfg.DropTrailingNumber, uppercase: wordSet(cfg.UppercaseWords), aliases: cfg.Aliases, pinned: pinned}, nil
+	byName := make([]namedCategory, 0, len(cfg.ByName))
+	for _, rule := range cfg.ByName {
+		if strings.TrimSpace(rule.Category) == "" {
+			return nil, fmt.Errorf("categories.by_name pattern %q needs a category", rule.Pattern)
+		}
+		compiled, err := compilePatterns([]string{rule.Pattern})
+		if err != nil {
+			return nil, err
+		}
+		byName = append(byName, namedCategory{compiled[0], rule.Category})
+	}
+	return &categorizer{original: original, fallback: cfg.Fallback, noise: wordSet(cfg.NoiseWords), dropNumber: cfg.DropTrailingNumber, uppercase: wordSet(cfg.UppercaseWords), aliases: cfg.Aliases, pinned: pinned, byName: byName}, nil
+}
+
+// named returns the category the first matching rule gives a title's folded name.
+func (c *categorizer) named(foldedName string) (string, bool) {
+	for _, rule := range c.byName {
+		if rule.pattern.MatchString(foldedName) {
+			return rule.category, true
+		}
+	}
+	return "", false
 }
 
 func (c *categorizer) meaningful(name string) []string {

@@ -175,12 +175,18 @@ catalog:
     drop_trailing_number: true
     uppercase_words: [hbo, dc, ufc, wwe, tv, 4k, usa, uk, mtv, espn, ppv, tnt, cnn, bbc, hd, fhd, uhd, hdr, lego, vip, sd, abc, cbs, nbc, amc, fx]
     pinned: ["^estrenos (20|19)", "^super estrenos", "^estrenos", "netflix", "disney", "hbo", "amazon|prime"]
-    # Pins and aliases for one section: vod, series or live. Its aliases win over the shared ones and its pins replace them.
+    # Pins, aliases and moves by name for one section: vod, series or live. Its aliases and moves win over the shared ones
+    # and its pins replace them.
     sections:
       live:
         pinned: []
         aliases:
           tv news: News
+        # Titles whose name matches a pattern move into that category, whatever category their provider lists them in,
+        # and keep their numbers. The first matching rule wins. Shared rules go in categories.by_name.
+        # by_name:
+        #   - pattern: '\bwin\s*(sports?\b|\+)'
+        #     category: Colombia Deportes
     aliases:
       accion: Acción
       animacion: Animación

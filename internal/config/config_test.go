@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -146,5 +147,16 @@ func TestChannelsSplitByAccountOnlyWhenChannelsJoin(t *testing.T) {
 	cfg.Catalog.Merge.Live = true
 	if err := cfg.Validate(); err != nil && strings.Contains(err.Error(), "live_per_account") {
 		t.Fatalf("live_per_account with live was refused: %v", err)
+	}
+}
+
+func TestASectionsMovesByNameComeBeforeTheSharedOnes(t *testing.T) {
+	shared, live := NamedCategory{Pattern: "news", Category: "News"}, NamedCategory{Pattern: "win", Category: "Sports"}
+	categories := Categories{ByName: []NamedCategory{shared}, Sections: map[string]CategorySection{"live": {ByName: []NamedCategory{live}}}}
+	if got := categories.For("live").ByName; !slices.Equal(got, []NamedCategory{live, shared}) {
+		t.Fatalf("live rules = %v, want the section's before the shared ones", got)
+	}
+	if got := categories.For("vod").ByName; !slices.Equal(got, []NamedCategory{shared}) {
+		t.Fatalf("vod rules = %v, want only the shared ones", got)
 	}
 }

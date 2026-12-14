@@ -215,7 +215,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 | `catalog.original_names` | Keep names and categories as providers send them |
 | `catalog.merge` | Which sections join the copies of a title into one entry, and whether channels join across accounts |
 | `catalog.identity` | How titles are recognized as the same |
-| `catalog.categories` | Category names, joining and order, shared or per section |
+| `catalog.categories` | Category names, joining and order, and titles moved by name, shared or per section |
 | `catalog.copy_traits` | Which copy of a title plays first, and labels such as `[CAM]` |
 | `catalog.channel_tags` | Short tags after channel names, to show which accounts carry each channel |
 | `ranking` | How much each account's record at that hour weighs on which copy plays first |
@@ -253,7 +253,7 @@ The code knows no language or country: every word it relies on comes from `confi
 | Settings with words in them | What they do |
 |---|---|
 | `identity.tag_words`, `trailing_words`, `stop_words`, `remove_patterns` | Strip quality, language and release tags from titles, so copies of the same film match |
-| `categories.noise_words`, `aliases`, `pinned`, `uppercase_words`, `fallback` | Clean, join, rename and order categories |
+| `categories.noise_words`, `aliases`, `pinned`, `uppercase_words`, `fallback`, `by_name` | Clean, join, rename and order categories, and move titles between them |
 | `copy_traits` | Choose which copy plays first, and label titles such as `[CAM]` |
 | `filters` | Hide categories or titles |
 
@@ -317,6 +317,18 @@ catalog:
 catalog:
   merge:
     live_per_account: true
+```
+
+**Gather a family of channels in one category.** Providers scatter channels such as Win Sports across sports, international and country categories. Channels whose name matches a pattern move into the category you name, whatever category their provider lists them in, and keep their numbers. Names are matched without accents, rules are tried in order and the first match wins, and a section's rules come before the shared ones in `categories.by_name`:
+
+```yaml
+catalog:
+  categories:
+    sections:
+      live:
+        by_name:
+          - pattern: '\bwin\s*(sports?\b|\+)'
+            category: Colombia Deportes
 ```
 
 **Hide countries or topics you never watch.** Titles that only appear in those categories go with them. For providers that write codes such as `UK | News`, use a pattern like `'^uk\s*\|'`:

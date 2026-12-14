@@ -633,3 +633,57 @@ func TestTheAccountWhoseCopyPlayedFirstKeepsTheChannelsNumber(t *testing.T) {
 		t.Fatalf("numbers %v: a new account took number %d from the channel that holds it", later, number)
 	}
 }
+
+func TestChannelsMoveIntoACategoryByTheirName(t *testing.T) {
+	all := []Source{{Account: "a", Data: &xtream.Catalog{
+		FetchedAt: time.Now(),
+		Categories: map[xtream.Kind][]xtream.Category{
+			xtream.Live: {{ID: "1", Name: "Deportes"}, {ID: "2", Name: "Internacional"}, {ID: "3", Name: "Religión"}, {ID: "4", Name: "Colombia Deportes"}},
+			xtream.VOD:  {{ID: "1", Name: "Drama"}},
+		},
+		Streams: map[xtream.Kind][]xtream.Stream{
+			xtream.Live: {movie("10", "WIN SPORTS HD", "1"), movie("11", "Win+ Fútbol", "2"), movie("12", "Channel WIN", "3"), movie("13", "ESPN", "1"), movie("14", "Caracol", "4")},
+			xtream.VOD:  {movie("10", "Win Sports (2020)", "1")},
+		},
+	}}}
+	plain, ids := newTestBuilder(t, nil)
+	before := channelNumbers(plain.Build(all).Section(xtream.Live))
+	cfg := testkit.Config(t).Catalog
+	cfg.Categories.Sections = map[string]config.CategorySection{
+		"live": {ByName: []config.NamedCategory{{Pattern: `\bwin\s*(sports?\b|\+)`, Category: "Colombia Deportes"}}},
+	}
+	builder, err := NewBuilder(cfg, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	catalog := builder.Build(all)
+
+	section := catalog.Section(xtream.Live)
+	shown := map[int64]string{}
+	for _, c := range section.Categories {
+		shown[c.ID] = c.Name
+	}
+	want := map[string]string{"WIN SPORTS HD": "Colombia Deportes", "Win+ Fútbol": "Colombia Deportes", "Channel WIN": "Religión", "ESPN": "Deportes", "Caracol": "Colombia Deportes"}
+	for _, title := range section.Titles {
+		if len(title.Categories) != 1 || shown[title.Categories[0]] != want[title.Name] {
+			t.Fatalf("%q is in %v, want %q", title.Name, title.Categories, want[title.Name])
+		}
+		if title.ID != before[title.Name] {
+			t.Fatalf("moving %q changed its number from %d to %d", title.Name, before[title.Name], title.ID)
+		}
+	}
+	if movies := categoryNamesOf(catalog.Section(xtream.VOD)); !slices.Equal(movies, []string{"Drama"}) {
+		t.Fatalf("movie categories = %v; a rule for live moves only channels", movies)
+	}
+}
+
+func TestAMoveByNameNeedsAValidPatternAndACategory(t *testing.T) {
+	for _, rule := range []config.NamedCategory{{Pattern: `win(`, Category: "Sports"}, {Pattern: `win`, Category: " "}} {
+		cfg := testkit.Config(t).Catalog
+		cfg.Categories.ByName = []config.NamedCategory{rule}
+		if _, err := NewBuilder(cfg, nil); err == nil {
+			t.Fatalf("rule %+v was accepted", rule)
+		}
+	}
+}

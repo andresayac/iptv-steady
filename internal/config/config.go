@@ -189,16 +189,25 @@ type Categories struct {
 	UppercaseWords     []string          `yaml:"uppercase_words"`
 	Pinned             []string          `yaml:"pinned"`
 	Aliases            map[string]string `yaml:"aliases"`
-	// Sections refines pins and aliases for vod, series or live.
+	// ByName moves titles whose name matches a pattern into a category, whatever category their provider lists them in.
+	ByName []NamedCategory `yaml:"by_name"`
+	// Sections refines pins, aliases and moves by name for vod, series or live.
 	Sections map[string]CategorySection `yaml:"sections"`
 }
 
 type CategorySection struct {
 	Pinned  []string          `yaml:"pinned"`
 	Aliases map[string]string `yaml:"aliases"`
+	ByName  []NamedCategory   `yaml:"by_name"`
 }
 
-// For returns the rules of one section: its aliases take precedence and its pins, when it has them, replace the shared ones.
+type NamedCategory struct {
+	Pattern  string `yaml:"pattern"`
+	Category string `yaml:"category"`
+}
+
+// For returns the rules of one section: its aliases and moves by name take precedence, and its pins, when it has them,
+// replace the shared ones.
 func (c Categories) For(section string) Categories {
 	override, found := c.Sections[section]
 	if !found {
@@ -211,6 +220,7 @@ func (c Categories) For(section string) Categories {
 	if override.Pinned != nil {
 		c.Pinned = override.Pinned
 	}
+	c.ByName = append(slices.Clone(override.ByName), c.ByName...)
 	return c
 }
 
