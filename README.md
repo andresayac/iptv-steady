@@ -218,6 +218,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 | `catalog.categories` | Category names, joining and order, and titles moved by name, shared or per section |
 | `catalog.copy_traits` | Which copy of a title plays first, and labels such as `[CAM]` |
 | `catalog.channel_tags` | Short tags after channel names, to show which accounts carry each channel |
+| `catalog.guide_ids` | Which guide id a channel looks up, for channels whose provider sends none or a wrong one |
 | `ranking` | How much each account's record at that hour weighs on which copy plays first |
 
 Restart after changing the configuration. Catalog rules apply right away from the saved catalogs, with no new requests to your providers, and channel numbers stay the same when you rename or join categories.
@@ -331,6 +332,21 @@ catalog:
             category: Colombia Deportes
 ```
 
+**Give channels the guide they lack.** A provider without a guide sends its channels without a guide id, and some providers send the id of another channel. Channels whose name matches a pattern look up the id you give in the joined guide at `/xmltv.php`, whose `<channel id="…">` elements list the ids. `category` limits a rule to categories whose key matches it, the first matching rule wins, and an empty id leaves a channel without a guide rather than with another channel's:
+
+```yaml
+catalog:
+  guide_ids:
+    - pattern: 'caracol.*internacional'
+      category: '^colombia'
+      id: caracolinternacional.co
+    - pattern: '\bcaracol'
+      category: '^colombia'
+      id: caracolhd.co
+    - pattern: '\bcali\s*tv'
+      id: ''
+```
+
 **Hide countries or topics you never watch.** Titles that only appear in those categories go with them. For providers that write codes such as `UK | News`, use a pattern like `'^uk\s*\|'`:
 
 ```yaml
@@ -392,7 +408,7 @@ accounts:
 - Channels requested as HLS, or that answer a `.ts` request with an HLS playlist, are redirected to the provider. That exposes its address to the player and leaves those channels without account switching. Providers that only offer HLS should publish `sections: [vod, series]`.
 - Identity is based on names, years and posters. The same film under unrelated names stays duplicated. Channels join when their names match within a category, and a + after a word counts, so *Win Sports+* stays apart from *Win Sports*.
 - A title appears only in the first category its provider gives it, even when the provider lists it in several.
-- The guide at `/xmltv.php` joins the guides of every account whose guide lists programmes, read again every 6 hours. A channel takes its programmes from the first account whose guide has them, and an account whose guide fails keeps its last good one. Players asking for a channel's next programmes get them from that guide too. A channel shows programmes only when its guide id is in one of those guides. Catch-up is not supported.
+- The guide at `/xmltv.php` joins the guides of every account whose guide lists programmes, read again every 6 hours. A channel takes its programmes from the first account whose guide has them, and an account whose guide fails keeps its last good one. Players asking for a channel's next programmes get them from that guide too. A channel shows programmes only when its guide id is in one of those guides: see `guide_ids`. Catch-up is not supported.
 
 ## Scale
 

@@ -150,6 +150,16 @@ type Catalog struct {
 	CopyTraits    []CopyTrait `yaml:"copy_traits"`
 	// ChannelTags maps account names to short tags shown after the name of each channel the account carries.
 	ChannelTags map[string]string `yaml:"channel_tags"`
+	// GuideIDs give channels whose name matches a pattern the guide id players look up, in place of their provider's.
+	GuideIDs []GuideID `yaml:"guide_ids"`
+}
+
+type GuideID struct {
+	Pattern string `yaml:"pattern"`
+	// Category, when set, limits the rule to channels in a category whose key matches it.
+	Category string `yaml:"category"`
+	// ID is the guide id; empty leaves the channel without a guide, for a provider id that names another channel.
+	ID string `yaml:"id"`
 }
 
 type Merge struct {

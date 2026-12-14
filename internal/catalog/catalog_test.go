@@ -733,3 +733,49 @@ func TestChannelsKeepTheirNumbersOnceAPlusCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestRulesGiveChannelsTheirGuideIDs(t *testing.T) {
+	channel := func(id, name, category, guide string) xtream.Stream {
+		stream := movie(id, name, category)
+		stream.EPG = xtream.Text(guide)
+		return stream
+	}
+	all := []Source{{Account: "a", Data: &xtream.Catalog{
+		FetchedAt:  time.Now(),
+		Categories: map[xtream.Kind][]xtream.Category{xtream.Live: {{ID: "1", Name: "Colombia"}, {ID: "2", Name: "USA"}}},
+		Streams: map[xtream.Kind][]xtream.Stream{xtream.Live: {
+			channel("10", "Caracol HD", "1", ""),
+			channel("11", "CO | 01 • Caracol", "1", "Dubai.ae"),
+			channel("12", "Cali TV", "1", "AdultSwim.co"),
+			channel("13", "Telecaribe", "1", "Telecaribe.co"),
+			channel("14", "Caracol Miami", "2", "caracol.us"),
+		}},
+	}}}
+	builder, _ := newTestBuilder(t, func(cfg *config.Catalog) {
+		cfg.GuideIDs = []config.GuideID{
+			{Pattern: `\bcaracol`, Category: `^colombia`, ID: "caracolhd.co"},
+			{Pattern: `\bcali\s*tv`, ID: ""},
+		}
+	})
+
+	section := builder.Build(all).Section(xtream.Live)
+
+	guides := map[string]string{}
+	for _, title := range section.Titles {
+		guides[title.Name] = title.EPG
+	}
+	want := map[string]string{"Caracol HD": "caracolhd.co", "CO | 01 • Caracol": "caracolhd.co", "Cali TV": "", "Telecaribe": "Telecaribe.co", "Caracol Miami": "caracol.us"}
+	if !maps.Equal(guides, want) {
+		t.Fatalf("guide ids = %v, want %v", guides, want)
+	}
+}
+
+func TestAGuideRuleNeedsValidPatterns(t *testing.T) {
+	for _, rule := range []config.GuideID{{Pattern: `caracol(`, ID: "x"}, {Pattern: `caracol`, Category: `colombia(`, ID: "x"}} {
+		cfg := testkit.Config(t).Catalog
+		cfg.GuideIDs = []config.GuideID{rule}
+		if _, err := NewBuilder(cfg, nil); err == nil {
+			t.Fatalf("rule %+v was accepted", rule)
+		}
+	}
+}

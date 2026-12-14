@@ -113,6 +113,40 @@ func newCategorizer(cfg config.Categories, original bool) (*categorizer, error) 
 	return &categorizer{original: original, fallback: cfg.Fallback, noise: wordSet(cfg.NoiseWords), dropNumber: cfg.DropTrailingNumber, uppercase: wordSet(cfg.UppercaseWords), aliases: cfg.Aliases, pinned: pinned, byName: byName}, nil
 }
 
+type guideRule struct {
+	name, category *regexp.Regexp
+	id             string
+}
+
+func newGuideRules(cfg []config.GuideID) ([]guideRule, error) {
+	rules := make([]guideRule, 0, len(cfg))
+	for _, item := range cfg {
+		compiled, err := compilePatterns([]string{item.Pattern})
+		if err != nil {
+			return nil, err
+		}
+		rule := guideRule{name: compiled[0], id: strings.TrimSpace(item.ID)}
+		if item.Category != "" {
+			if compiled, err = compilePatterns([]string{item.Category}); err != nil {
+				return nil, err
+			}
+			rule.category = compiled[0]
+		}
+		rules = append(rules, rule)
+	}
+	return rules, nil
+}
+
+// guideOf returns the guide id the first matching rule gives a channel, from its folded name and its category's key.
+func guideOf(rules []guideRule, foldedName, categoryKey string) (string, bool) {
+	for _, rule := range rules {
+		if rule.name.MatchString(foldedName) && (rule.category == nil || rule.category.MatchString(categoryKey)) {
+			return rule.id, true
+		}
+	}
+	return "", false
+}
+
 // named returns the category the first matching rule gives a title's folded name.
 func (c *categorizer) named(foldedName string) (string, bool) {
 	for _, rule := range c.byName {

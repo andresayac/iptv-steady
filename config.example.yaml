@@ -128,6 +128,15 @@ catalog:
   #   provider-one: P1
   #   provider-two: P2
 
+  # The guide id players look up for channels whose name matches a pattern, in place of the one their provider sends:
+  # for providers without a guide, or with ids that name another channel. The ids are those of the joined guide at
+  # /xmltv.php. category limits a rule to categories whose key matches it, the first matching rule wins, and an empty
+  # id leaves the channel without a guide.
+  # guide_ids:
+  #   - pattern: '\bcaracol'
+  #     category: '^colombia'
+  #     id: caracolhd.co
+
   # Turning a section off lists every provider entry on its own, and gives its titles new numbers.
   merge:
     vod: true

@@ -32,6 +32,7 @@ type Builder struct {
 	names      *normalizer
 	categories map[xtream.Kind]*categorizer
 	traits     []trait
+	guides     []guideRule
 }
 
 func NewBuilder(cfg config.Catalog, ids *IDs) (*Builder, error) {
@@ -53,7 +54,11 @@ func NewBuilder(cfg config.Catalog, ids *IDs) (*Builder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Builder{cfg: cfg, ids: ids, filters: filters, names: names, categories: categories, traits: traits}, nil
+	guides, err := newGuideRules(cfg.GuideIDs)
+	if err != nil {
+		return nil, err
+	}
+	return &Builder{cfg: cfg, ids: ids, filters: filters, names: names, categories: categories, traits: traits, guides: guides}, nil
 }
 
 func (b *Builder) Build(sources []Source) *Catalog {
@@ -91,6 +96,9 @@ type row struct {
 	label            string
 	blocked          bool
 	hidden           bool
+	// guide is the guide id a rule gives the channel, when guided.
+	guide  string
+	guided bool
 }
 
 type group struct {
@@ -250,6 +258,9 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 	}
 	r.categoryPosition = listed.position
 	r.score, r.label = evaluateTraits(b.traits, foldedName+" | "+foldedCategory)
+	if kind == xtream.Live {
+		r.guide, r.guided = guideOf(b.guides, foldedName, r.categoryKey)
+	}
 	return r
 }
 
@@ -450,6 +461,9 @@ func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[stri
 	}
 	if kind == xtream.Live {
 		t.Name = b.tagged(t.Name, t.Copies)
+		if i := slices.IndexFunc(g.rows, func(r *row) bool { return r.guided }); i >= 0 {
+			t.EPG = g.rows[i].guide
+		}
 	}
 	countTitle(stats, accounts)
 	return t
