@@ -8,6 +8,22 @@ import (
 	"time"
 )
 
+// megabitsPerSecond turns Mbit/s, as the report shows them, into the bytes per second a result holds.
+func megabitsPerSecond(value float64) float64 { return value * 1e6 / 8 }
+
+func TestABurstThatSlowsDownDoesNotPlaySmoothly(t *testing.T) {
+	// A film of 2.7 Mbit/s sent at 13 Mbit/s for 5 s and at 1.8 after: 4.4 over the whole reading.
+	burst := &result{size: 2_110_000_000, length: 106 * time.Minute, speed: megabitsPerSecond(4.4), start: megabitsPerSecond(13), later: megabitsPerSecond(1.8)}
+	if burst.smooth() || burst.ratio() >= 1 {
+		t.Fatalf("a copy that slows down under its bitrate plays smoothly at %.1fx", burst.ratio())
+	}
+	// A film of 9.9 Mbit/s sent at 3.4 Mbit/s for 5 s and at 68 after: the whole reading is the lower speed.
+	speedsUp := &result{size: 8_120_000_000, length: 109 * time.Minute, speed: megabitsPerSecond(42.4), start: megabitsPerSecond(3.4), later: megabitsPerSecond(68)}
+	if !speedsUp.smooth() || speedsUp.ratio() > 4.5 {
+		t.Fatalf("a copy that speeds up should be judged on its whole reading, got %.1fx", speedsUp.ratio())
+	}
+}
+
 func TestPaceTellsTheStartFromTheRest(t *testing.T) {
 	began := time.Now()
 	meter := pace{window: 4 * time.Second}

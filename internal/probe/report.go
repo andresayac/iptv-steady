@@ -135,6 +135,7 @@ Movies probed: %d
   first copy not judged, without a running time: %d
 A copy plays smoothly when it sends at least %.1f times its own bitrate, its size over its running time.
 Bitrates and speeds are in Mbit/s. "first %s" and "after" split the reading, to show whether a provider speeds up.
+"speed/bitrate" takes the speed after the start when it is lower: a provider that slows down after a burst stalls the film.
 A copy under %.1f Mbit/s is too small to be the film. A * marks a running time taken from another account's copy.
 `, len(probed), same, rescued, (richer-1)*100, richerCopy, unknown, smooth, window, tooSmall*8/1e6)
 	return err

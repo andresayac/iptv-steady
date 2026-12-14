@@ -78,10 +78,19 @@ func (r *result) bitrate() float64 {
 	return float64(r.size) / r.length.Seconds()
 }
 
-// ratio is the speed over the copy's bitrate, zero when either is unknown.
+// kept is the speed the copy can be counted on for: the speed after the start when it is the lower one, since a provider
+// that sends a burst and then slows down stalls the film once the burst has played.
+func (r *result) kept() float64 {
+	if r.later > 0 && r.later < r.speed {
+		return r.later
+	}
+	return r.speed
+}
+
+// ratio is the kept speed over the copy's bitrate, zero when either is unknown.
 func (r *result) ratio() float64 {
-	if bitrate := r.bitrate(); bitrate > 0 && r.speed > 0 {
-		return r.speed / bitrate
+	if bitrate, speed := r.bitrate(), r.kept(); bitrate > 0 && speed > 0 {
+		return speed / bitrate
 	}
 	return 0
 }
