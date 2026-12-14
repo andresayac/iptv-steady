@@ -46,6 +46,7 @@ type fileSession struct {
 	replacedAt    time.Time
 	// speed is what the last connection sent while the proxy only waited on it, zero when too short to tell.
 	speed int64
+	watch *watch
 }
 
 func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, viewer Viewer, media Media) {
@@ -59,6 +60,10 @@ func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, viewer Viewer
 		notIdentical: map[Source]bool{},
 		gauge:        reserveGauge{cfg: e.file.Reserve, window: e.file.SlowWindow},
 	}
+	s.watch = e.startWatch(s.playback, func(out *Watch) {
+		out.Account, out.Buffered = s.servingAccount(), s.queue.buffered()
+	})
+	defer func() { e.endWatch(s.watch, s.servingAccount()) }()
 	up, err := s.start(ctx)
 	if err != nil {
 		s.refuse(ctx, w, err)
@@ -140,10 +145,19 @@ func (s *fileSession) noteOpenFailure(source Source, err error, took time.Durati
 	s.record(openFailure(source, err, took))
 }
 
+func (s *fileSession) servingAccount() string {
+	if source := s.serving.Load(); source != nil {
+		return source.Account
+	}
+	return ""
+}
+
 func (s *fileSession) adopt(up *upstream) {
 	s.source, s.contentType = up.source, up.contentType
 	s.position, s.end, s.total = up.start, up.end, up.total
 	s.firstByte = up.start
+	s.watch.offset.Store(up.start)
+	s.watch.total.Store(up.total)
 	s.gauge.bitrate = filmBitrate(s.total, s.media.Length)
 	s.serving.Store(&up.source)
 	if s.want.end >= 0 && (s.end < 0 || s.want.end < s.end) {
@@ -207,6 +221,8 @@ func (s *fileSession) deliver(ctx context.Context, w http.ResponseWriter) bool {
 			return false
 		}
 		_ = controller.Flush()
+		s.watch.sent.Add(int64(len(chunk)))
+		s.watch.state.CompareAndSwap(stateStarting, statePlaying)
 		if activity == waitingToStart && s.firstByte == 0 {
 			s.record(events.Event{Kind: events.Started, Account: s.serving.Load().Account, DowntimeMS: max(time.Since(s.arrived).Milliseconds(), 1)})
 		}
@@ -422,6 +438,7 @@ func eventKindOf(cause error) events.Kind {
 // recover reopens the stream at the exact next byte: first on the same copy, then on any copy proven to be the same file.
 func (s *fileSession) recover(ctx context.Context, cause error) (*upstream, error) {
 	cfg := s.engine.file
+	s.watch.state.Store(stateRecovering)
 	s.record(events.Event{Kind: eventKindOf(cause), Account: s.source.Account, Position: s.position, Buffered: s.queue.buffered(), Detail: cause.Error()})
 	if errors.Is(cause, errParked) && s.queue.waitRoom(ctx, 0) != roomAvailable {
 		return nil, ctx.Err()
@@ -536,6 +553,7 @@ func (s *fileSession) verifyTail(up *upstream, timeout time.Duration) error {
 }
 
 func (s *fileSession) resumed(up *upstream, cause error, began time.Time) {
+	s.watch.state.Store(statePlaying)
 	if up.source != s.source {
 		s.record(events.Event{Kind: events.SwitchedCopy, Account: up.source.Account, Position: s.position, Detail: "from " + s.source.Account})
 		s.source, s.attempts = up.source, 0

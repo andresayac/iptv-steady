@@ -69,6 +69,7 @@ type Engine struct {
 	measuring sync.Map
 	// channels holds the channels being relayed, each shared by everyone watching it.
 	channels channels
+	watching watching
 }
 
 // NewEngine takes a nil ranker to keep the catalog's order: quality first, then accounts as configured.

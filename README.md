@@ -60,7 +60,7 @@ A failed title never splices a different file into a stream, because the result 
 Providers allow a few connections per account, and many keep counting a connection for some seconds after it closes. A player that opens a title, reads the index at its end and then seeks, or a TV that reopens a channel, can find the account full and be refused.
 
 - With `upstream.busy_wait` set, a provider that answers it is busy is asked again after the wait it gives, instead of the start failing. Busy answers are HTTP 429, 503 and 509, and a channel that answers nothing at all. Meanwhile copies on other accounts go first, and busy answers never open the circuit breaker.
-- An account's `release_lag` tells how long its provider keeps counting a closed connection. Until then the connection still takes one of the account's places, so a new one waits for its place rather than being refused. The account's places are its `max_connections`, or what its provider reports.
+- An account's `release_lag` tells how long its provider keeps counting a closed connection. Until then the connection still takes one of the account's places, so a new one waits for its place rather than being refused. Some providers free a channel's place sooner than a film's: `live_release_lag` sets the lag for channels. The account's places are its `max_connections`, or what its provider reports.
 - When the provider counts more connections than this server holds, the log says so: `account connections` shows both whenever they change. A line shared with other people shows up there.
 
 ### Live channels
@@ -174,7 +174,7 @@ Hour
 
 An interruption is a problem with the provider, and most are repaired without the viewer noticing. A pause is time the player spent waiting with nothing left to receive. `interrupted/GB` compares accounts fairly, whichever one carries the most traffic.
 
-A `Starts` table follows, by account: how long viewers waited for the first data of a channel, or of a title played from its beginning. It shows the median, the time 90% of starts stay under, and the slowest.
+A `Starts` table follows, by account: how long viewers waited for the first data of a channel, or of a title played from its beginning. It shows the median, the time 90% of starts stay under, and the slowest. A `Viewers` table shows what each user received and for how long, by section.
 
 The report ends with the ranking the server uses right now: for movies and for channels, each account's recent GB, seconds of waiting per GB, and the points it adds to its copies at each hour of the day. For movies, it also shows the speed each account usually sends at. An account that has not played yet shows full points, and no speed until it has played 3 films.
 
@@ -186,6 +186,22 @@ The report ends with the ranking the server uses right now: for movies and for c
 | `probe` | Open every account's copy of random movies and compare them |
 
 `-config` selects the configuration file and `-days` the period covered by `report`. Both go before the command.
+
+### 6. Watch it from a browser
+
+With an admin login in the configuration, the server shows a panel at `/admin`:
+
+```yaml
+admin:
+  username: ${ADMIN_USER}
+  password: ${ADMIN_PASSWORD}   # at least 12 characters
+```
+
+- **Now**, updated every 3 seconds: who watches what, on which account, for how long, at what speed, how much is read ahead and where in the file, and whether it is playing or being repaired. Each account shows the connections held here, those its provider still counts after they closed, what the provider itself counts, when the login expires, and whether it is busy, full or has its circuit breaker open. Channels open at a provider show how many viewers share them, or that nobody watches and they are kept for a viewer who comes back.
+- **Usage**, for today, 7 or 30 days, by user and by account: what each user received and how long they watched, the data each account delivered, interruptions per GB, viewer pauses, lost streams, busy answers and how long starts took. A chart shows the data from providers per day, by account or by user, and players and the titles that took the most data have their own tables.
+- **Problems**: every event of the period, newest first, filtered by kind, user, account or text.
+
+The panel asks for the admin login only; viewers' logins do not open it. It is off without an admin login. It shows what every viewer watches, so serve it over HTTPS only.
 
 ### Compare your providers
 
@@ -229,6 +245,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 
 | Section | Controls |
 |---|---|
+| `admin` | The login of the panel at `/admin`. Without one the panel is off |
 | `file` | Movies and episodes: read-ahead, racing slow starts, stall detection, reactions by buffered video, retries, recovery budget |
 | `live` | Channels: stall detection, reconnection, and the connection viewers share (`linger`, `backlog`) |
 | `upstream` | Timeouts, account polling, circuit breaker, how long to wait for an account that is busy for a moment |
@@ -441,7 +458,7 @@ This software provides no content: you are responsible for your accounts and for
 
 - A delay buffer and a full HLS relay for live channels
 - Optional TMDB enrichment: posters, clean names and joining translated titles
-- A web panel
+- Settings from the web panel
 
 ## Tests
 

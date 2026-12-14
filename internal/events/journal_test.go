@@ -132,3 +132,24 @@ func TestReportShowsHowLongStartsTookByAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestReportShowsWhatEachUserReceived(t *testing.T) {
+	moment := time.Date(2026, 11, 8, 22, 5, 0, 0, time.Local)
+	recorded := []Event{
+		{Time: moment, Kind: Watched, User: "ana", Media: "vod", Bytes: 1_500_000_000, DurationMS: 1_800_000},
+		{Time: moment, Kind: Watched, User: "ana", Media: "vod", Bytes: 500_000_000, DurationMS: 1_800_000},
+		{Time: moment, Kind: Watched, User: "luis", Media: "live", Bytes: 250_000_000, DurationMS: 7_200_000},
+	}
+	var out bytes.Buffer
+	if err := WriteReport(&out, recorded); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "Events: 0,") {
+		t.Fatalf("viewing is not a problem to count:\n%s", out.String())
+	}
+	for _, want := range []string{"Viewers", "ana   vod    2         2.00         1.0", "luis  live   1         0.25         2.0"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("report lacks %q:\n%s", want, out.String())
+		}
+	}
+}

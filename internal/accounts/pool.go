@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,7 @@ type Account struct {
 	breakerFailures int32
 	breakerCooldown time.Duration
 	releaseLag      time.Duration
+	liveReleaseLag  time.Duration
 
 	open         atomic.Int32
 	health       atomic.Pointer[Health]
@@ -36,16 +38,25 @@ type Account struct {
 	busyUntil    atomic.Int64
 
 	mu sync.Mutex
-	// released holds when connections closed, oldest first, while the provider may still count them.
+	// released holds when closed connections stop being counted by the provider, earliest first.
 	released []time.Time
 }
 
-func (a *Account) Acquire() func() {
+// Acquire takes one of the account's places for a connection, for a channel or for a file, and returns its release.
+func (a *Account) Acquire(live bool) func() {
+	lag := a.releaseLag
+	if live && a.liveReleaseLag > 0 {
+		lag = a.liveReleaseLag
+	}
 	a.open.Add(1)
 	return sync.OnceFunc(func() {
-		if a.releaseLag > 0 {
+		if lag > 0 {
+			now := time.Now()
+			free := now.Add(lag)
 			a.mu.Lock()
-			a.released = append(a.counted(time.Now()), time.Now())
+			kept := a.counted(now)
+			at, _ := slices.BinarySearchFunc(kept, free, time.Time.Compare)
+			a.released = slices.Insert(kept, at, free)
 			a.mu.Unlock()
 		}
 		a.open.Add(-1)
@@ -57,9 +68,9 @@ func (a *Account) Open() int { return int(a.open.Load()) }
 // counted drops the closed connections the provider no longer counts and returns the rest. The caller holds mu.
 func (a *Account) counted(now time.Time) []time.Time {
 	kept := a.released[:0]
-	for _, at := range a.released {
-		if now.Sub(at) < a.releaseLag {
-			kept = append(kept, at)
+	for _, free := range a.released {
+		if now.Before(free) {
+			kept = append(kept, free)
 		}
 	}
 	a.released = kept
@@ -123,7 +134,7 @@ func (a *Account) readyAt(now time.Time) time.Time {
 	a.mu.Lock()
 	lingering := a.counted(now)
 	if excess := open + len(lingering) - limit; excess >= 0 {
-		if free := lingering[excess].Add(a.releaseLag); free.After(at) {
+		if free := lingering[excess]; free.After(at) {
 			at = free
 		}
 	}
@@ -235,6 +246,7 @@ func NewPool(cfg *config.Config) *Pool {
 			breakerFailures: int32(cfg.Upstream.BreakerFailures),
 			breakerCooldown: cfg.Upstream.BreakerCooldown,
 			releaseLag:      a.ReleaseLag,
+			liveReleaseLag:  a.LiveReleaseLag,
 		}
 		pool.accounts = append(pool.accounts, account)
 		pool.byName[a.Name] = account
@@ -279,4 +291,47 @@ func (p *Pool) watch(ctx context.Context, account *Account) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// State is what the admin panel shows of an account.
+type State struct {
+	Name string `json:"name"`
+	// Limit is the account's places: its max_connections, or what its provider reports.
+	Limit int `json:"limit"`
+	// Open is the connections this server holds; Lingering, the closed ones the provider may still count.
+	Open      int `json:"open"`
+	Lingering int `json:"lingering"`
+	// ProviderActive and ProviderMax are what the provider reported at its last status check.
+	ProviderActive int       `json:"provider_active"`
+	ProviderMax    int       `json:"provider_max"`
+	ProviderState  string    `json:"provider_state,omitempty"`
+	Authorized     bool      `json:"authorized"`
+	Refused        bool      `json:"refused"`
+	ExpiresAt      int64     `json:"expires_at,omitempty"`
+	CheckedAt      time.Time `json:"checked_at,omitzero"`
+	CheckError     string    `json:"check_error,omitempty"`
+	BusyUntil      time.Time `json:"busy_until,omitzero"`
+	BlockedUntil   time.Time `json:"blocked_until,omitzero"`
+	Failures       int       `json:"failures"`
+}
+
+func (a *Account) State() State {
+	now := time.Now()
+	a.mu.Lock()
+	lingering := len(a.counted(now))
+	a.mu.Unlock()
+	state := State{Name: a.Name, Limit: a.limit(), Open: a.Open(), Lingering: lingering, Refused: a.Refused(), Failures: int(a.failures.Load())}
+	if health := a.health.Load(); health != nil {
+		status := health.Status
+		state.ProviderActive, state.ProviderMax, state.ProviderState = status.Active, status.Max, status.State
+		state.Authorized, state.ExpiresAt = status.Authorized, status.ExpiresAt
+		state.CheckedAt, state.CheckError = health.CheckedAt, health.Err
+	}
+	if busy := time.Unix(0, a.busyUntil.Load()); now.Before(busy) {
+		state.BusyUntil = busy.UTC()
+	}
+	if blocked := time.Unix(0, a.blockedUntil.Load()); now.Before(blocked) {
+		state.BlockedUntil = blocked.UTC()
+	}
+	return state
 }

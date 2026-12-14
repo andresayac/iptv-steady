@@ -25,8 +25,8 @@ func waited(a *accounts.Account, limit time.Duration) (time.Duration, bool) {
 
 func TestAClosedConnectionHoldsItsPlaceForTheLag(t *testing.T) {
 	a := account(t, 2, 200*time.Millisecond)
-	a.Acquire()()
-	release := a.Acquire()
+	a.Acquire(false)()
+	release := a.Acquire(false)
 
 	if !a.Full() {
 		t.Fatal("one open and one just closed fill two places")
@@ -40,7 +40,7 @@ func TestAClosedConnectionHoldsItsPlaceForTheLag(t *testing.T) {
 
 func TestOpenConnectionsAreNotWaitedFor(t *testing.T) {
 	a := account(t, 1, time.Minute)
-	release := a.Acquire()
+	release := a.Acquire(false)
 	defer release()
 
 	if took, ready := waited(a, time.Second); !ready || took > 50*time.Millisecond {
@@ -50,7 +50,7 @@ func TestOpenConnectionsAreNotWaitedFor(t *testing.T) {
 
 func TestTheWaitForAPlaceIsBounded(t *testing.T) {
 	a := account(t, 1, time.Minute)
-	a.Acquire()()
+	a.Acquire(false)()
 
 	took, ready := waited(a, 100*time.Millisecond)
 	if ready || took < 90*time.Millisecond || took > time.Second {
@@ -60,7 +60,7 @@ func TestTheWaitForAPlaceIsBounded(t *testing.T) {
 
 func TestWithoutALagAClosedConnectionFreesItsPlaceAtOnce(t *testing.T) {
 	a := account(t, 1, 0)
-	a.Acquire()()
+	a.Acquire(false)()
 
 	if a.Full() {
 		t.Fatal("without a lag, a closed connection takes no place")
@@ -103,5 +103,43 @@ func TestWaitsMustNotBeNegative(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error %q does not name %s", err, want)
 		}
+	}
+}
+
+func TestAChannelConnectionHoldsItsPlaceForItsOwnLag(t *testing.T) {
+	cfg := testkit.Config(t, testkit.NewPanel(t))
+	cfg.Accounts[0].MaxConnections, cfg.Accounts[0].ReleaseLag, cfg.Accounts[0].LiveReleaseLag = 1, time.Minute, 150*time.Millisecond
+	a := accounts.NewPool(cfg).Get(testkit.AccountName(0))
+	a.Acquire(true)()
+
+	took, ready := waited(a, time.Second)
+	if !ready || took < 100*time.Millisecond || took > 500*time.Millisecond {
+		t.Fatalf("waited %s, ready %v; a channel frees its place after live_release_lag", took, ready)
+	}
+	a.Acquire(false)()
+	if took, ready := waited(a, 200*time.Millisecond); ready {
+		t.Fatalf("waited %s; a file keeps its place for release_lag", took)
+	}
+}
+
+func TestWithoutALiveLagAChannelUsesTheAccountLag(t *testing.T) {
+	a := account(t, 1, time.Minute)
+	a.Acquire(true)()
+
+	if !a.Full() {
+		t.Fatal("a channel without its own lag keeps its place for release_lag")
+	}
+}
+
+func TestPlacesFreeInTheOrderTheirLagsEnd(t *testing.T) {
+	cfg := testkit.Config(t, testkit.NewPanel(t))
+	cfg.Accounts[0].MaxConnections, cfg.Accounts[0].ReleaseLag, cfg.Accounts[0].LiveReleaseLag = 2, time.Minute, 150*time.Millisecond
+	a := accounts.NewPool(cfg).Get(testkit.AccountName(0))
+	a.Acquire(false)()
+	a.Acquire(true)()
+
+	took, ready := waited(a, time.Second)
+	if !ready || took > 500*time.Millisecond {
+		t.Fatalf("waited %s, ready %v; the channel's place frees first though it closed last", took, ready)
 	}
 }

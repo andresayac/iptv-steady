@@ -19,6 +19,7 @@ type Config struct {
 	Server   Server    `yaml:"server"`
 	DataDir  string    `yaml:"data_dir"`
 	Users    []User    `yaml:"users"`
+	Admin    Admin     `yaml:"admin"`
 	Accounts []Account `yaml:"accounts"`
 	Upstream Upstream  `yaml:"upstream"`
 	Sync     Sync      `yaml:"sync"`
@@ -29,6 +30,15 @@ type Config struct {
 	Ranking  Ranking   `yaml:"ranking"`
 	Catalog  Catalog   `yaml:"catalog"`
 }
+
+// Admin is the login of the admin panel at /admin. Without one the panel is off.
+type Admin struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+}
+
+// minAdminPassword keeps the panel, which shows every viewer's activity, from a password that is easy to guess.
+const minAdminPassword = 12
 
 type Server struct {
 	Listen            string        `yaml:"listen"`
@@ -55,6 +65,8 @@ type Account struct {
 	// ReleaseLag is how long the provider keeps counting a connection after it closes: until then it still takes one of
 	// the account's places, and a new one waits for it instead of being refused. Zero for providers that free it at once.
 	ReleaseLag time.Duration `yaml:"release_lag"`
+	// LiveReleaseLag is the same for channel connections, which some providers free sooner. Zero means ReleaseLag.
+	LiveReleaseLag time.Duration `yaml:"live_release_lag"`
 }
 
 type Upstream struct {
@@ -291,6 +303,8 @@ func (c *Config) expandReferences() error {
 		e.apply(&c.Users[i].Username)
 		e.apply(&c.Users[i].Password)
 	}
+	e.apply(&c.Admin.Username)
+	e.apply(&c.Admin.Password)
 	for i := range c.Accounts {
 		a := &c.Accounts[i]
 		e.apply(&a.URL)
@@ -328,6 +342,9 @@ func (c *Config) Validate() error {
 	for i, u := range c.Users {
 		p.require(u.Username != "" && u.Password != "", "users[%d] needs a username and a password", i)
 	}
+	if c.Admin != (Admin{}) {
+		p.require(c.Admin.Username != "" && len(c.Admin.Password) >= minAdminPassword, "admin needs a username and a password of at least %d characters", minAdminPassword)
+	}
 	seen := map[string]bool{}
 	for i := range c.Accounts {
 		a := &c.Accounts[i]
@@ -339,7 +356,7 @@ func (c *Config) Validate() error {
 		for _, section := range a.Sections {
 			p.require(slices.Contains(knownSections, section), "account %q has an unknown section %q", a.Name, section)
 		}
-		p.require(a.ReleaseLag >= 0, "account %q has a negative release_lag", a.Name)
+		p.require(a.ReleaseLag >= 0 && a.LiveReleaseLag >= 0, "account %q has a negative release_lag or live_release_lag", a.Name)
 		seen[a.Name] = true
 		a.URL = strings.TrimRight(a.URL, "/")
 	}

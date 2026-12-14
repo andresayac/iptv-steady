@@ -134,7 +134,7 @@ func (e *Engine) open(ctx context.Context, request openRequest) (*upstream, erro
 		return nil, ctx.Err()
 	}
 	attempt, cancel := context.WithCancel(ctx)
-	u := &upstream{source: request.source, cancel: cancel, release: account.Acquire()}
+	u := &upstream{source: request.source, cancel: cancel, release: account.Acquire(request.kind == xtream.Live)}
 	u.timer = time.AfterFunc(request.timeout, u.expire)
 	err := u.connect(attempt, e.pool, account, request)
 	if err != nil {

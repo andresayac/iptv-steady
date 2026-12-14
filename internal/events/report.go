@@ -28,7 +28,7 @@ func (t *tally) add(event Event) {
 	case Served:
 		t.served += event.Bytes
 		return
-	case Started:
+	case Started, Watched:
 		return
 	}
 	t.events++
@@ -89,7 +89,46 @@ func WriteReport(w io.Writer, recorded []Event) error {
 	if err := writeTable(w, "Player", byPlayer, label); err != nil {
 		return err
 	}
-	return writeStarts(w, recorded)
+	if err := writeStarts(w, recorded); err != nil {
+		return err
+	}
+	return writeViewers(w, recorded)
+}
+
+// writeViewers shows what each user received and how long their requests lasted, by section.
+func writeViewers(w io.Writer, recorded []Event) error {
+	type usage struct {
+		requests   int
+		bytes      int64
+		durationMS int64
+	}
+	rows := map[string]*usage{}
+	for _, event := range recorded {
+		if event.Kind != Watched {
+			continue
+		}
+		key := label(event.User) + "\t" + label(event.Media)
+		if rows[key] == nil {
+			rows[key] = &usage{}
+		}
+		row := rows[key]
+		row.requests++
+		row.bytes += event.Bytes
+		row.durationMS += event.DurationMS
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintf(w, "\nViewers\n"); err != nil {
+		return err
+	}
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "\tmedia\trequests\tGB received\thours")
+	for _, key := range slices.Sorted(maps.Keys(rows)) {
+		row := rows[key]
+		fmt.Fprintf(table, "%s\t%d\t%.2f\t%.1f\n", key, row.requests, float64(row.bytes)/bytesPerGB, float64(row.durationMS)/3.6e6)
+	}
+	return table.Flush()
 }
 
 // writeStarts shows how long viewers waited for the first data, by account: for channels, and for titles started from

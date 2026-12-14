@@ -160,3 +160,19 @@ func TestASectionsMovesByNameComeBeforeTheSharedOnes(t *testing.T) {
 		t.Fatalf("vod rules = %v, want only the shared ones", got)
 	}
 }
+
+func TestAnAdminLoginNeedsAStrongPassword(t *testing.T) {
+	for _, admin := range []Admin{{Username: "admin", Password: "short"}, {Password: "long enough password"}} {
+		cfg := &Config{Admin: admin}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "admin needs a username and a password") {
+			t.Fatalf("%+v: error = %v", admin, err)
+		}
+	}
+	cfg := &Config{Admin: Admin{Username: "admin", Password: "long enough password"}}
+	if err := cfg.Validate(); err != nil && strings.Contains(err.Error(), "admin") {
+		t.Fatalf("error = %v", err)
+	}
+	if err := (&Config{}).Validate(); err != nil && strings.Contains(err.Error(), "admin") {
+		t.Fatalf("without an admin login the panel is off, not wrong: %v", err)
+	}
+}

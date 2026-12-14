@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>IPTV Steady · Admin</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.10);
+  --wash: rgba(11, 11, 11, 0.04);
+  --accent: #257de0;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+  --series-other: #a3a3a3;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface-1: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --wash: rgba(255, 255, 255, 0.05);
+    --accent: #338ced;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+    --series-other: #6b6b6b;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--page); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+header {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 24px;
+  padding: 12px 24px; background: var(--surface-1); border-bottom: 1px solid var(--border);
+}
+header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+header nav { display: flex; gap: 16px; }
+header nav a { color: var(--text-secondary); text-decoration: none; }
+header nav a:hover, header nav a:focus-visible { color: var(--text-primary); }
+#server { color: var(--text-secondary); font-size: 13px; margin-left: auto; }
+main { max-width: 1440px; margin: 0 auto; padding: 8px 24px 48px; }
+section { margin-top: 24px; }
+h2 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+h3 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; }
+.sub { color: var(--text-secondary); margin: 0 0 12px; font-size: 13px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; }
+.tile .label { color: var(--text-secondary); font-size: 13px; }
+.tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; }
+.tile .note { color: var(--text-secondary); font-size: 12px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-top: 16px; }
+.card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.card-head h3 { margin: 0; }
+.table-wrap { overflow-x: auto; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { color: var(--text-secondary); font-weight: 500; font-size: 13px; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.empty { color: var(--text-secondary); text-align: center; padding: 16px; }
+td .muted, .muted { color: var(--text-secondary); }
+td.wrap { max-width: 420px; overflow-wrap: anywhere; }
+.status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.status .icon {
+  display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+  font-size: 11px; font-weight: 700; line-height: 1; color: #ffffff;
+}
+.status.good .icon { background: var(--good); }
+.status.warning .icon { background: var(--warning); color: #0b0b0b; }
+.status.serious .icon { background: var(--serious); }
+.status.critical .icon { background: var(--critical); }
+.status.neutral .icon { background: var(--series-other); }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 16px; }
+.filters label { color: var(--text-secondary); font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.segmented button {
+  font: inherit; font-size: 13px; padding: 5px 12px; border: 0; background: var(--surface-1); color: var(--text-primary); cursor: pointer;
+}
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button:hover { background: var(--wash); }
+.segmented button[aria-pressed="true"] { font-weight: 600; background: var(--wash); }
+.segmented button[aria-pressed="true"]::before { content: "✓ "; }
+select, input[type="search"] {
+  font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface-1); color: var(--text-primary);
+}
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 12px 0 4px; color: var(--text-secondary); font-size: 13px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+#chart { width: 100%; height: 260px; display: block; }
+#chart text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+#chart .hit { fill: transparent; cursor: default; }
+#chart .hit:hover, #chart .hit:focus { fill: var(--wash); outline: none; }
+details { margin-top: 8px; }
+details summary { color: var(--text-secondary); cursor: pointer; font-size: 13px; }
+details .table-wrap { margin-top: 8px; }
+#tooltip {
+  position: fixed; z-index: 10; pointer-events: none; min-width: 160px; padding: 8px 10px; border-radius: 6px;
+  background: var(--surface-1); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); font-size: 13px;
+}
+#tooltip .title { color: var(--text-secondary); margin-bottom: 4px; }
+#tooltip .row { display: flex; align-items: center; gap: 8px; }
+#tooltip .row b { font-variant-numeric: tabular-nums; margin-left: auto; padding-left: 12px; }
+#tooltip .key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; }
+.loading { opacity: 0.6; transition: opacity 0.2s; }
+#error { display: none; margin: 16px 0 0; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--critical); }
+</style>
+</head>
+<body>
+<header>
+  <h1>IPTV Steady</h1>
+  <nav aria-label="Sections"><a href="#now">Now</a><a href="#usage">Usage</a><a href="#problems">Problems</a></nav>
+  <span id="server"></span>
+</header>
+<main>
+  <p id="error" role="alert"></p>
+
+  <section id="now" aria-labelledby="now-title">
+    <h2 id="now-title">Now</h2>
+    <p class="sub" id="now-updated">Loading…</p>
+    <div class="tiles" id="now-tiles"></div>
+    <h3>Watching</h3>
+    <div class="table-wrap"><table id="watching"></table></div>
+    <h3>Accounts</h3>
+    <div class="table-wrap"><table id="accounts"></table></div>
+    <h3>Channels open at a provider</h3>
+    <div class="table-wrap"><table id="channels"></table></div>
+  </section>
+
+  <section id="usage" aria-labelledby="usage-title">
+    <h2 id="usage-title">Usage</h2>
+    <p class="sub">From the saved events. These filters also scope the problems below.</p>
+    <div class="filters">
+      <div class="segmented" id="period" role="group" aria-label="Period">
+        <button type="button" data-days="0">Today</button>
+        <button type="button" data-days="7">7 days</button>
+        <button type="button" data-days="30">30 days</button>
+      </div>
+      <label>User <select id="filter-user"><option value="">All users</option></select></label>
+      <label>Account <select id="filter-account"><option value="">All accounts</option></select></label>
+    </div>
+    <div id="usage-body">
+      <div class="tiles" id="usage-tiles"></div>
+      <div class="card">
+        <div class="card-head">
+          <h3 id="chart-title">Data from providers per day</h3>
+          <div class="segmented" id="group-by" role="group" aria-label="Split by">
+            <button type="button" data-group="account">By account</button>
+            <button type="button" data-group="user">By user</button>
+          </div>
+        </div>
+        <div class="legend" id="legend"></div>
+        <svg id="chart" role="img" aria-labelledby="chart-title"></svg>
+        <details><summary>Show as a table</summary><div class="table-wrap"><table id="chart-table"></table></div></details>
+      </div>
+      <h3>Users</h3>
+      <p class="sub">Received and viewing time count what reached each viewer. Data from providers counts the connections a user opened; a channel shared by several viewers counts for whoever opened it.</p>
+      <div class="table-wrap"><table id="users"></table></div>
+      <h3>Accounts</h3>
+      <div class="table-wrap"><table id="account-usage"></table></div>
+      <h3>Players</h3>
+      <div class="table-wrap"><table id="players"></table></div>
+      <h3>Titles</h3>
+      <p class="sub">The 25 titles that took the most data.</p>
+      <div class="table-wrap"><table id="titles"></table></div>
+    </div>
+  </section>
+
+  <section id="problems" aria-labelledby="problems-title">
+    <h2 id="problems-title">Problems</h2>
+    <div class="filters">
+      <label>Show <select id="filter-kind"></select></label>
+      <label>Search <input type="search" id="filter-search" placeholder="Title, detail, player…"></label>
+      <span class="muted" id="events-count"></span>
+    </div>
+    <div class="table-wrap"><table id="events"></table></div>
+  </section>
+</main>
+<div id="tooltip" role="tooltip" hidden></div>
+<script src="/admin/app.js"></script>
+</body>
+</html>

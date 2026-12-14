@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -32,7 +31,7 @@ type App struct {
 }
 
 func New(cfg *config.Config) (*App, error) {
-	eventsDir := filepath.Join(cfg.DataDir, "events")
+	eventsDir := events.Dir(cfg.DataDir)
 	journal, err := events.Open(eventsDir, cfg.Events.RetentionDays)
 	if err != nil {
 		return nil, err

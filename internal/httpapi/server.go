@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"iptv-steady/internal/accounts"
 	"iptv-steady/internal/catalog"
@@ -31,10 +32,11 @@ type Server struct {
 	engine  *relay.Engine
 	details *Details
 	guides  *guide.Store
+	started time.Time
 }
 
 func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engine *relay.Engine) *Server {
-	return &Server{cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool), guides: guide.NewStore(pool, guideRefresh)}
+	return &Server{cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool), guides: guide.NewStore(pool, guideRefresh), started: time.Now()}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -48,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/live/{user}/{password}/{file}", s.play(xtream.Live))
 	mux.HandleFunc("/{user}/{password}/{file}", s.play(xtream.Live))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
+	s.registerAdmin(mux)
 	return allowBrowsers(mux)
 }
 

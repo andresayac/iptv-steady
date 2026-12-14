@@ -34,6 +34,8 @@ const (
 	// Started marks the first data a viewer received for a channel, or for a title from its beginning: DowntimeMS is how
 	// long that took from the request.
 	Started Kind = "started"
+	// Watched closes a viewer's request: Bytes is what the viewer received and DurationMS how long the request lasted.
+	Watched Kind = "watched"
 )
 
 type Event struct {
@@ -53,8 +55,10 @@ type Event struct {
 	Bytes  int64 `json:"bytes,omitempty"`
 	// Speed is, on a served event, the bytes per second the provider sent while the proxy only waited on it: before the
 	// read-ahead first filled. Zero when that lasted too little to tell.
-	Speed  int64  `json:"speed,omitempty"`
-	Detail string `json:"detail,omitempty"`
+	Speed int64 `json:"speed,omitempty"`
+	// DurationMS is, on a watched event, how long the viewer's request lasted.
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	Detail     string `json:"detail,omitempty"`
 }
 
 type Recorder interface {
@@ -164,6 +168,9 @@ func (j *Journal) Close() {
 func dayOf(path string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), filePrefix), fileSuffix)
 }
+
+// Dir is where the events of a data directory are kept.
+func Dir(dataDir string) string { return filepath.Join(dataDir, "events") }
 
 // Read returns the events recorded since the given time, oldest first.
 func Read(dir string, since time.Time) ([]Event, error) {

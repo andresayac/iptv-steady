@@ -14,6 +14,11 @@ users:
     password: ${PROXY_PASSWORD}
     max_connections: 5
 
+# The panel at /admin: who watches what, accounts, usage and problems. Without a login it is off.
+# admin:
+#   username: ${ADMIN_USER}
+#   password: ${ADMIN_PASSWORD}
+
 # Listed in order of preference.
 accounts:
   - name: provider-one
@@ -28,7 +33,9 @@ accounts:
     # sections: [vod, series]
     # How long the provider keeps counting a connection after it closes. Until then the connection takes one of the
     # account's places, so a new one waits for it instead of being refused. Omit it for providers that free it at once.
-    # release_lag: 8s
+    # release_lag: 9s
+    # The same for channels, which some providers free sooner. Omit it to use release_lag.
+    # live_release_lag: 2s
 
 upstream:
   user_agent: "VLC/3.0.20 LibVLC/3.0.20"

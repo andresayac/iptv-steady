@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"iptv-steady/internal/events"
@@ -32,9 +33,12 @@ type channel struct {
 	playback
 	key       string
 	extension string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	done      chan struct{}
+	since     time.Time
+	// reconnecting is set while a lost connection is being replaced.
+	reconnecting atomic.Bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
 
 	// Kept by run alone.
 	current      *Source
@@ -75,12 +79,19 @@ func (e *Engine) ServeLive(w http.ResponseWriter, r *http.Request, viewer Viewer
 	ctx, arrived := r.Context(), time.Now()
 	c, t := e.tune(viewer, media, extension)
 	defer c.leave(t)
+	p := playback{engine: e, viewer: viewer, media: media}
+	watch := e.startWatch(p, func(out *Watch) {
+		out.Account, out.Viewers = c.servingAccount(), c.watchers()
+		if c.reconnecting.Load() {
+			out.State = stateNames[stateRecovering]
+		}
+	})
+	defer func() { e.endWatch(watch, c.servingAccount()) }()
 	select {
 	case <-ctx.Done():
 		return
 	case <-c.opened:
 	}
-	p := playback{engine: e, viewer: viewer, media: media}
 	c.mu.Lock()
 	playing, redirect, failure := c.playing, c.redirect, c.failure
 	c.mu.Unlock()
@@ -108,8 +119,10 @@ func (e *Engine) ServeLive(w http.ResponseWriter, r *http.Request, viewer Viewer
 				return
 			}
 			_ = controller.Flush()
+			watch.sent.Add(int64(len(chunk)))
 			if !started {
 				started = true
+				watch.state.Store(statePlaying)
 				p.record(events.Event{Kind: events.Started, Account: c.servingAccount(), DowntimeMS: max(time.Since(arrived).Milliseconds(), 1)})
 			}
 		case <-t.ended:
@@ -134,7 +147,7 @@ func (e *Engine) tune(viewer Viewer, media Media, extension string) (*channel, *
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &channel{
-		playback: playback{engine: e, viewer: viewer, media: media}, key: key, extension: extension, ctx: ctx, cancel: cancel,
+		playback: playback{engine: e, viewer: viewer, media: media}, key: key, extension: extension, since: time.Now(), ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), tuners: map[*tuner]struct{}{}, opened: make(chan struct{}),
 	}
 	if e.channels.open == nil {
@@ -254,7 +267,10 @@ func (c *channel) run() {
 		c.noteDisconnect(time.Since(opened))
 		c.packets.restart()
 		began := time.Now()
-		if up, err = c.connect(); err != nil {
+		c.reconnecting.Store(true)
+		up, err = c.connect()
+		c.reconnecting.Store(false)
+		if err != nil {
 			if c.ctx.Err() == nil {
 				c.record(events.Event{Kind: events.GaveUp, Detail: err.Error()})
 			}

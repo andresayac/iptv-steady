@@ -403,7 +403,7 @@ func TestBusyAccountIsTriedLast(t *testing.T) {
 	firstPath := first.AddMovie("10", "mp4", content)
 	second.AddMovie("20", "mp4", content)
 	s := newStand(t, func(cfg *config.Config) { cfg.Accounts[0].MaxConnections = 1 }, movie(source(0, "10", "mp4"), source(1, "20", "mp4")), first, second)
-	release := s.pool.Get(testkit.AccountName(0)).Acquire()
+	release := s.pool.Get(testkit.AccountName(0)).Acquire(false)
 	defer release()
 
 	requireIntact(t, s.fetch(http.MethodGet, ""), content)

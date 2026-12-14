@@ -101,7 +101,7 @@ func TestMeasuringFindsDeadLinksAndLeavesBusyAccountsAndWorseCopiesAlone(t *test
 	media := movie(source(0, "10", "mp4"), source(1, "20", "mp4"), source(2, "30", "mp4"), worse)
 	media.Length = time.Minute
 	s := newRankedStand(t, func(cfg *config.Config) { cfg.Accounts[1].MaxConnections = 1 }, fixedPoints{}, media, dead, busy, fine, cam)
-	release := s.pool.Get(testkit.AccountName(1)).Acquire()
+	release := s.pool.Get(testkit.AccountName(1)).Acquire(false)
 	defer release()
 
 	s.engine.Measure(context.Background(), media)
@@ -144,7 +144,7 @@ var _ relay.Ranker = pointsAndSpeeds{}
 
 func TestAnUnmeasuredCopyKeepsItsPlace(t *testing.T) {
 	s, _, _, _, _, _ := richerSecond(t, func(cfg *config.Config) { cfg.Accounts[0].MaxConnections = 1 }, nil, 1<<20, 2<<20)
-	release := s.pool.Get(testkit.AccountName(0)).Acquire()
+	release := s.pool.Get(testkit.AccountName(0)).Acquire(false)
 	s.engine.Measure(context.Background(), s.media)
 	release()
 
