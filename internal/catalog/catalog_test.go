@@ -632,18 +632,10 @@ func TestChannelNamesShowTheTagsOfTheAccountsCarryingThem(t *testing.T) {
 		}}
 	}
 	all := []Source{channels("first", "10", "Caracol"), channels("second", "20", "Caracol"), channels("untagged", "30", "Caracol TV")}
-	plain, ids := newTestBuilder(t, nil)
-	before := plain.Build(all).Section(xtream.Live)
-	builder, err := NewBuilder(func() config.Catalog {
-		cfg := testkit.Config(t).Catalog
-		cfg.ChannelTags = map[string]string{"first": "MH", "second": "GP"}
-		return cfg
-	}(), ids)
-	if err != nil {
-		t.Fatal(err)
-	}
+	builder, _ := newTestBuilder(t, nil)
+	before := builder.Build(all).Section(xtream.Live)
 
-	catalog := builder.Build(all)
+	catalog := builder.Build(withTags(all, map[string]string{"first": "MH", "second": "GP"}))
 
 	section := catalog.Section(xtream.Live)
 	if want := []string{"Caracol TV", "Caracol [MH+GP]"}; !slices.Equal(names(section), want) {
@@ -671,11 +663,19 @@ func colombianChannels(account, id string, channels ...string) Source {
 	}}
 }
 
-func perAccountBuilder(t *testing.T, ids *IDs, tags map[string]string) *Builder {
+// withTags gives the sources the channel tags of their accounts.
+func withTags(sources []Source, tags map[string]string) []Source {
+	tagged := slices.Clone(sources)
+	for i := range tagged {
+		tagged[i].Tag = tags[tagged[i].Account]
+	}
+	return tagged
+}
+
+func perAccountBuilder(t *testing.T, ids *IDs) *Builder {
 	t.Helper()
 	cfg := testkit.Config(t).Catalog
 	cfg.Merge.LivePerAccount = true
-	cfg.ChannelTags = tags
 	builder, err := NewBuilder(cfg, ids)
 	if err != nil {
 		t.Fatal(err)
@@ -692,13 +692,13 @@ func channelNumbers(section *Section) map[string]int64 {
 }
 
 func TestChannelsSplitByAccountKeepTheirNumbers(t *testing.T) {
-	all := []Source{
+	all := withTags([]Source{
 		colombianChannels("first", "10", "Caracol", "Caracol"),
 		colombianChannels("second", "20", "Caracol", "Caracol TV"),
-	}
+	}, map[string]string{"first": "A", "second": "B"})
 	joined, ids := newTestBuilder(t, nil)
-	before := channelNumbers(joined.Build(all).Section(xtream.Live))
-	split := perAccountBuilder(t, ids, map[string]string{"first": "A", "second": "B"})
+	before := channelNumbers(joined.Build(withTags(all, nil)).Section(xtream.Live))
+	split := perAccountBuilder(t, ids)
 
 	section := split.Build(all).Section(xtream.Live)
 
@@ -723,23 +723,24 @@ func TestChannelsSplitByAccountKeepTheirNumbers(t *testing.T) {
 	if alone := channelNumbers(split.Build(all[1:]).Section(xtream.Live)); alone["Caracol [B]"] != after["Caracol [B]"] {
 		t.Fatalf("with the first account gone, the second's channel moved from %d to %d", after["Caracol [B]"], alone["Caracol [B]"])
 	}
-	if back := channelNumbers(joined.Build(all).Section(xtream.Live)); back["Caracol"] != before["Caracol"] {
+	if back := channelNumbers(joined.Build(withTags(all, nil)).Section(xtream.Live)); back["Caracol"] != before["Caracol"] {
 		t.Fatalf("joining the channels again gave number %d, want %d", back["Caracol"], before["Caracol"])
 	}
 }
 
 func TestTheAccountWhoseCopyPlayedFirstKeepsTheChannelsNumber(t *testing.T) {
-	all := []Source{colombianChannels("first", "10", "Caracol"), colombianChannels("second", "20", "Caracol Latino")}
+	tags := map[string]string{"first": "A", "second": "B", "newcomer": "N"}
+	all := withTags([]Source{colombianChannels("first", "10", "Caracol"), colombianChannels("second", "20", "Caracol Latino")}, tags)
 	joined, ids := newTestBuilder(t, nil)
-	number := joined.Build(all).Section(xtream.Live).Titles[0].ID
-	split := perAccountBuilder(t, ids, map[string]string{"first": "A", "second": "B", "newcomer": "N"})
+	number := joined.Build(withTags(all, nil)).Section(xtream.Live).Titles[0].ID
+	split := perAccountBuilder(t, ids)
 
 	after := channelNumbers(split.Build(all).Section(xtream.Live))
 
 	if after["Caracol Latino [B]"] != number {
 		t.Fatalf("numbers %v: the better copy, from the second account, played first and should keep %d", after, number)
 	}
-	withNewcomer := append([]Source{colombianChannels("newcomer", "30", "Caracol Latino")}, all...)
+	withNewcomer := withTags(append([]Source{colombianChannels("newcomer", "30", "Caracol Latino")}, all...), tags)
 	later := channelNumbers(split.Build(withNewcomer).Section(xtream.Live))
 	if later["Caracol Latino [B]"] != number || later["Caracol Latino [N]"] == number {
 		t.Fatalf("numbers %v: a new account took number %d from the channel that holds it", later, number)

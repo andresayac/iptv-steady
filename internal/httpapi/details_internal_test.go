@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -23,8 +22,7 @@ func newTestDetails(t *testing.T) *Details {
 
 func TestMovieLengthComesFromItsDetails(t *testing.T) {
 	d := newTestDetails(t)
-	body, _ := json.Marshal(map[string]any{"info": map[string]any{"duration": "01:30:00"}})
-	d.movies.Set(cacheKey(7), body, time.Hour)
+	d.movies.Set(cacheKey(7), newMovieEntry(map[string]any{"duration": "01:30:00"}), time.Hour)
 	if got := d.movieLength(&catalog.Title{ID: 7}); got != 90*time.Minute {
 		t.Fatalf("length = %s", got)
 	}
@@ -37,10 +35,7 @@ func TestEpisodesKeepTheirOwnLength(t *testing.T) {
 		{1, 1}: {season: 1, number: 1, data: map[string]any{"info": map[string]any{"duration_secs": "2700"}}},
 		{1, 2}: {season: 1, number: 2, data: map[string]any{"info": []any{}}},
 	}
-	entry, err := d.assemble(title, slots, map[string]any{}, map[int]map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := d.assemble(title, slots, map[string]any{}, map[int]map[string]any{})
 	first, second := d.catalog.IDs().AssignEpisode(3, 1, 1), d.catalog.IDs().AssignEpisode(3, 1, 2)
 	if entry.lengths[first] != 45*time.Minute || entry.lengths[second] != 0 {
 		t.Fatalf("lengths = %v", entry.lengths)

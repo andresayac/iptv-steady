@@ -55,7 +55,7 @@ header nav a { color: var(--text-secondary); text-decoration: none; }
 header nav a:hover, header nav a:focus-visible { color: var(--text-primary); }
 #server { color: var(--text-secondary); font-size: 13px; margin-left: auto; }
 main { max-width: 1440px; margin: 0 auto; padding: 8px 24px 48px; }
-section { margin-top: 24px; }
+section { margin-top: 24px; scroll-margin-top: 64px; }
 h2 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
 h3 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; }
 .sub { color: var(--text-secondary); margin: 0 0 12px; font-size: 13px; }
@@ -120,12 +120,60 @@ details .table-wrap { margin-top: 8px; }
 #tooltip .key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; }
 .loading { opacity: 0.6; transition: opacity 0.2s; }
 #error { display: none; margin: 16px 0 0; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--critical); }
+.section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 4px; }
+.section-head h2 { margin: 0; }
+button.button {
+  font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface-1); color: var(--text-primary); cursor: pointer; white-space: nowrap;
+}
+button.button:hover { background: var(--wash); }
+button.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button.button:disabled { opacity: 0.45; cursor: default; background: var(--surface-1); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 600; }
+button.primary:hover { background: var(--accent); filter: brightness(1.08); }
+button.danger { color: var(--critical); }
+button.small { padding: 2px 8px; }
+.row-actions { display: inline-flex; gap: 6px; }
+.tag { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; color: var(--text-secondary); }
+dialog {
+  border: 1px solid var(--border); border-radius: 10px; padding: 0; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+  background: var(--surface-1); color: var(--text-primary); box-shadow: 0 12px 48px rgba(0, 0, 0, 0.28);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+dialog form { padding: 20px 24px; }
+dialog h3 { margin: 0 0 16px; font-size: 17px; }
+.fields { display: grid; gap: 12px; }
+.field { display: grid; gap: 4px; font-size: 13px; color: var(--text-secondary); }
+.field input, .field select {
+  font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--page); color: var(--text-primary); min-width: 0;
+}
+.field input[readonly] { color: var(--text-secondary); }
+.field .hint, .hint { font-size: 12px; color: var(--text-secondary); }
+.inline { display: flex; gap: 8px; }
+.inline input { flex: 1; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+fieldset { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px 10px; margin: 0; }
+legend { font-size: 13px; color: var(--text-secondary); padding: 0 4px; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 4px; }
+.choice { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-primary); }
+.choices { display: grid; gap: 4px; }
+.checks.off { opacity: 0.45; }
+.actions { display: flex; align-items: center; gap: 8px; margin-top: 20px; }
+.actions .spacer { flex: 1; }
+.form-error { color: var(--critical); font-size: 13px; margin: 12px 0 0; }
+.form-error:empty { display: none; }
+.access { margin-top: 16px; padding: 10px 12px; border-radius: 6px; background: var(--wash); font-size: 13px; }
+.access dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0 0 8px; }
+.access dt { color: var(--text-secondary); }
+.access dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+details.advanced summary { margin-bottom: 8px; }
 </style>
 </head>
 <body>
 <header>
   <h1>IPTV Steady</h1>
-  <nav aria-label="Sections"><a href="#now">Now</a><a href="#usage">Usage</a><a href="#problems">Problems</a></nav>
+  <nav aria-label="Sections"><a href="#now">Now</a><a href="#logins">Users</a><a href="#providers">Accounts</a><a href="#usage">Usage</a><a href="#problems">Problems</a></nav>
   <span id="server"></span>
 </header>
 <main>
@@ -141,6 +189,24 @@ details .table-wrap { margin-top: 8px; }
     <div class="table-wrap"><table id="accounts"></table></div>
     <h3>Channels open at a provider</h3>
     <div class="table-wrap"><table id="channels"></table></div>
+  </section>
+
+  <section id="logins" aria-labelledby="logins-title">
+    <div class="section-head">
+      <h2 id="logins-title">Users</h2>
+      <button type="button" class="button primary" id="add-user">New user</button>
+    </div>
+    <p class="sub">Logins for players. A user limited to some accounts sees and plays only what those accounts carry.</p>
+    <div class="table-wrap"><table id="user-list"></table></div>
+  </section>
+
+  <section id="providers" aria-labelledby="providers-title">
+    <div class="section-head">
+      <h2 id="providers-title">Accounts</h2>
+      <button type="button" class="button primary" id="add-account">New account</button>
+    </div>
+    <p class="sub">Provider logins, in order of preference: among copies of the same quality, the account listed first plays first.</p>
+    <div class="table-wrap"><table id="account-list"></table></div>
   </section>
 
   <section id="usage" aria-labelledby="usage-title">
@@ -193,6 +259,93 @@ details .table-wrap { margin-top: 8px; }
   </section>
 </main>
 <div id="tooltip" role="tooltip" hidden></div>
+
+<dialog id="user-dialog" aria-labelledby="user-dialog-title">
+  <form id="user-form" novalidate>
+    <h3 id="user-dialog-title">New user</h3>
+    <div class="fields">
+      <div class="pair">
+        <label class="field">Username <input name="username" autocomplete="off" spellcheck="false" required></label>
+        <div class="field"><label for="user-password">Password</label>
+          <span class="inline"><input id="user-password" name="password" autocomplete="off" spellcheck="false" required><button type="button" class="button" id="generate-password">New</button></span>
+        </div>
+      </div>
+      <label class="field">Note <input name="note" autocomplete="off" placeholder="Who it is for"></label>
+      <div class="pair">
+        <label class="field">Devices at once <input name="max_connections" type="number" min="0" step="1"><span class="hint">0 for no limit</span></label>
+        <label class="field">Last day <input name="expires" type="date"><span class="hint">Empty for never</span></label>
+      </div>
+      <fieldset>
+        <legend>Accounts</legend>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="scope" value="all"> Every account, those added later too</label>
+          <label class="choice"><input type="radio" name="scope" value="some"> Only these accounts</label>
+        </div>
+        <div class="checks" id="user-accounts"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Sections</legend>
+        <div class="checks">
+          <label class="choice"><input type="checkbox" name="section" value="live"> Live TV</label>
+          <label class="choice"><input type="checkbox" name="section" value="vod"> Films</label>
+          <label class="choice"><input type="checkbox" name="section" value="series"> Series</label>
+        </div>
+      </fieldset>
+      <label class="choice"><input type="checkbox" name="disabled"> Disabled: the login is refused, and what it plays stops</label>
+    </div>
+    <div class="access" id="user-access" hidden></div>
+    <p class="form-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="button danger" id="delete-user">Delete</button>
+      <span class="spacer"></span>
+      <button type="button" class="button" data-close>Cancel</button>
+      <button type="submit" class="button primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="account-dialog" aria-labelledby="account-dialog-title">
+  <form id="account-form" novalidate>
+    <h3 id="account-dialog-title">New account</h3>
+    <div class="fields">
+      <div class="pair">
+        <label class="field">Name <input name="name" autocomplete="off" spellcheck="false" required><span class="hint">Letters, digits, dots, dashes</span></label>
+        <label class="field">Tag <input name="tag" autocomplete="off" spellcheck="false" maxlength="8"><span class="hint">Shown after channel names, as [MH]</span></label>
+      </div>
+      <label class="field">Server <input name="url" type="url" autocomplete="off" spellcheck="false" placeholder="http://provider.example:8080" required></label>
+      <div class="pair">
+        <label class="field">Username <input name="username" autocomplete="off" spellcheck="false" required></label>
+        <label class="field">Password <input name="password" type="password" autocomplete="new-password" spellcheck="false"></label>
+      </div>
+      <label class="field">Connections <input name="max_connections" type="number" min="0" step="1"><span class="hint">0 to use what the provider reports</span></label>
+      <fieldset>
+        <legend>Sections it publishes</legend>
+        <div class="checks">
+          <label class="choice"><input type="checkbox" name="section" value="live"> Live TV</label>
+          <label class="choice"><input type="checkbox" name="section" value="vod"> Films</label>
+          <label class="choice"><input type="checkbox" name="section" value="series"> Series</label>
+        </div>
+      </fieldset>
+      <details class="advanced">
+        <summary>When the provider frees a connection</summary>
+        <div class="pair">
+          <label class="field">Films, seconds <input name="release_lag" type="number" min="0" step="0.5"><span class="hint">How long it still counts a closed one</span></label>
+          <label class="field">Channels, seconds <input name="live_release_lag" type="number" min="0" step="0.5"><span class="hint">0 for the same as films</span></label>
+        </div>
+      </details>
+      <label class="choice"><input type="checkbox" name="disabled"> Off: nothing plays from it, and its titles leave the catalog</label>
+    </div>
+    <p class="form-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="button danger" id="delete-account">Delete</button>
+      <span class="spacer"></span>
+      <button type="button" class="button" data-close>Cancel</button>
+      <button type="submit" class="button primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/admin/app.js"></script>
+<script src="/admin/manage.js"></script>
 </body>
 </html>

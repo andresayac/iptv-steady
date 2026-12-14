@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -136,9 +137,14 @@ func (e *Engine) ServeLive(w http.ResponseWriter, r *http.Request, viewer Viewer
 	}
 }
 
-// tune joins the viewer to the channel, opening it when nobody watches it.
+// tune joins the viewer to the channel, opening it when nobody watches it. Viewers share a channel when they may use
+// the same accounts, so that nobody plays from an account they may not use.
 func (e *Engine) tune(viewer Viewer, media Media, extension string) (*channel, *tuner) {
-	key := fmt.Sprintf("%d|%s", media.TitleID, extension)
+	accounts := make([]string, 0, len(media.Sources))
+	for _, source := range media.Sources {
+		accounts = append(accounts, source.Account)
+	}
+	key := fmt.Sprintf("%d|%s|%s", media.TitleID, extension, strings.Join(slices.Compact(slices.Sorted(slices.Values(accounts))), ","))
 	e.channels.mu.Lock()
 	defer e.channels.mu.Unlock()
 	if c := e.channels.open[key]; c != nil {

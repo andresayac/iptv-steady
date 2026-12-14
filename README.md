@@ -137,6 +137,8 @@ PROVIDER_ONE_PASSWORD=password
 
 Each account also needs its block under `accounts:` in `config.yaml`. Add a block for a third account, or remove one if you only have one. A single account still gets the repairs; only switching account needs a second one.
 
+With the web panel on (step 6), you can leave `users:` and `accounts:` out instead, and add both from the panel.
+
 ### 3. Start it
 
 ```sh
@@ -151,8 +153,8 @@ In any app with an Xtream Codes login:
 | Field | Value |
 |---|---|
 | Server | `http://your-server:8095` |
-| Username | `PROXY_USER` from `.env` |
-| Password | `PROXY_PASSWORD` from `.env` |
+| Username | `PROXY_USER` from `.env`, or a user made in the panel |
+| Password | `PROXY_PASSWORD` from `.env`, or that user's |
 
 If your app only takes a playlist, use `http://your-server:8095/get.php?username=USER&password=PASSWORD&type=m3u_plus`.
 
@@ -199,10 +201,14 @@ admin:
 ```
 
 - **Now**, updated every 3 seconds: who watches what, on which account, for how long, at what speed, how much is read ahead and where in the file, and whether it is playing or being repaired. Each account shows the connections held here, those its provider still counts after they closed, what the provider itself counts, when the login expires, and whether it is busy, full or has its circuit breaker open. Channels open at a provider show how many viewers share them, or that nobody watches and they are kept for a viewer who comes back.
+- **Users**: make, change, turn off and delete the logins players use. Each one has a password, how many devices may play at once, the accounts it may use, the sections it sees, a last day and a note. A user limited to some accounts sees only the titles those accounts carry, under the numbers everyone sees, and plays only their copies. Turning a user off, or reaching their last day, stops what they play: their player is told the login is `Disabled` or `Expired`, and streams answer HTTP 403. Changing a user's password, accounts or sections makes their player connect again. **Copy access** gives the server, login and playlist address to send to the viewer.
+- **Accounts**: add, change, reorder, turn off and delete provider logins while the proxy keeps serving. A new or changed login reads its catalog at once, and **Read now** reads one again. Each account can have a tag, shown after the name of every channel it carries: `Caracol TV [P1+P2]`. Passwords are never shown: leave the field empty to keep the saved one. An account cannot be deleted while a user may use only that one.
 - **Usage**, for today, 7 or 30 days, by user and by account: what each user received and how long they watched, the data each account delivered, interruptions per GB, viewer pauses, lost streams, busy answers and how long starts took. A chart shows the data from providers per day, by account or by user, and players and the titles that took the most data have their own tables.
 - **Problems**: every event of the period, newest first, filtered by kind, user, account or text.
 
 The panel asks for the admin login only; viewers' logins do not open it. It is off without an admin login. It shows what every viewer watches, so serve it over HTTPS only.
+
+The panel keeps users and accounts in the data directory, in `users.json` and `accounts.json`, which only the service's user can read. The first time it runs, it copies them from `config.yaml`, with each account's tag from `catalog.channel_tags`. From then on the panel manages them, and the `users`, `accounts` and `channel_tags` of `config.yaml` are no longer read, even with the panel turned off again. To go back to the configuration's, stop the service and delete both files. Without an admin login nothing is saved there, and `config.yaml` lists them as before.
 
 ### Compare your providers
 
@@ -246,8 +252,9 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 
 | Section | Controls |
 |---|---|
-| `users` | Who may connect, and on how many devices each may play at once (`max_connections`, 0 for no limit). A device is a player at one address: zapping or the many requests of one film count once. A device keeps its place 30 seconds after its last stream ends, so a player that reopens is never shut out, and a device over the limit gets HTTP 403. Behind a reverse proxy, pass the viewer's address in `X-Real-IP` |
+| `users` | Who may connect, and on how many devices each may play at once (`max_connections`, 0 for no limit). A device is a player at one address: zapping or the many requests of one film count once. A device keeps its place 30 seconds after its last stream ends, so a player that reopens is never shut out, and a device over the limit gets HTTP 403. Behind a reverse proxy, pass the viewer's address in `X-Real-IP`. A user may also have `accounts`, `sections`, `expires_at`, `note` and `disabled`, as in the panel. Once the panel has run, it manages users instead |
 | `admin` | The login of the panel at `/admin`. Without one the panel is off |
+| `accounts` | Provider logins, in order of preference: address, login, `max_connections` (0 to use what the provider reports), `sections`, `release_lag`, `live_release_lag`, `tag` and `disabled`. Once the panel has run, it manages accounts instead |
 | `file` | Movies and episodes: read-ahead, racing slow starts, stall detection, reactions by buffered video, retries, recovery budget |
 | `live` | Channels: stall detection, reconnection, and the connection viewers share (`linger`, `backlog`) |
 | `upstream` | Timeouts, account polling, circuit breaker, how long to wait for an account that is busy for a moment |
@@ -257,11 +264,11 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 | `catalog.identity` | How titles are recognized as the same |
 | `catalog.categories` | Category names, joining and order, and titles moved by name, shared or per section |
 | `catalog.copy_traits` | Which copy of a title plays first, and labels such as `[CAM]` |
-| `catalog.channel_tags` | Short tags after channel names, to show which accounts carry each channel |
+| `catalog.channel_tags` | Short tags after channel names, to show which accounts carry each channel. Read only until the panel first runs; then each account's `tag` |
 | `catalog.guide_ids` | Which guide id a channel looks up, for channels whose provider sends none or a wrong one |
 | `ranking` | How much each account's record at that hour weighs on which copy plays first |
 
-Restart after changing the configuration. Catalog rules apply right away from the saved catalogs, with no new requests to your providers, and channel numbers stay the same when you rename or join categories.
+Restart after changing the configuration. Users and accounts changed in the panel apply without one. Catalog rules apply right away from the saved catalogs, with no new requests to your providers, and channel numbers stay the same when you rename or join categories.
 
 The proxy answers as soon as it starts. Rebuilding the catalog from the saved copies takes a few seconds. Until then, lists, details and streams answer HTTP 503 with `Retry-After`, so players keep what they already show and ask again. Logging in works at once.
 
@@ -345,13 +352,24 @@ catalog:
       estrenos: Premieres
 ```
 
-**See which provider carries each channel.** Each channel's name shows the tags of the accounts that carry it, in the catalog's order of their copies (quality, then the order of `accounts`): `Caracol TV [P2]`, or `Caracol [P1+P2]` when the channel joins copies from both. Only the name changes, so channel numbers and favorites stay. Accounts without a tag show nothing:
+**See which provider carries each channel.** Each channel's name shows the tags of the accounts that carry it, in the catalog's order of their copies (quality, then the order of `accounts`): `Caracol TV [P2]`, or `Caracol [P1+P2]` when the channel joins copies from both. Only the name changes, so channel numbers and favorites stay. Accounts without a tag show nothing. Set each account's tag in the panel, or in the configuration until the panel first runs:
 
 ```yaml
 catalog:
   channel_tags:
     provider-one: P1
     provider-two: P2
+```
+
+**Give a user only some providers.** A user limited to some accounts sees the titles those accounts carry, with the same numbers as everyone else, and plays only their copies, even of a channel another viewer has open on another account. Choose the accounts in the panel, under the user's **Only these accounts**, or in the configuration until the panel first runs:
+
+```yaml
+users:
+  - username: ${FAMILY_USER}
+    password: ${FAMILY_PASSWORD}
+    max_connections: 2
+    accounts: [provider-two]
+    sections: [live]
 ```
 
 **Keep each provider's channels apart.** A channel then joins only the feeds of one account, so each account lists its own: `Caracol [P1]` and `Caracol [P2]` with the tags above. When a feed fails, playback moves to another feed of the same account, never to another provider. The account whose copy played first keeps each channel's number and favorites; the other accounts' channels get new numbers:
@@ -462,7 +480,7 @@ This software provides no content: you are responsible for your accounts and for
 
 - A delay buffer for live channels, and account switching for channels relayed as HLS
 - Optional TMDB enrichment: posters, clean names and joining translated titles
-- Settings from the web panel
+- Catalog and playback settings from the web panel, as users and accounts are now
 
 ## Tests
 

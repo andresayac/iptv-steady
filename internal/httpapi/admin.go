@@ -22,6 +22,8 @@ var (
 	adminPage []byte
 	//go:embed admin/app.js
 	adminScript []byte
+	//go:embed admin/manage.js
+	manageScript []byte
 )
 
 const (
@@ -67,6 +69,11 @@ func (s *Server) registerAdmin(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("GET /admin/state.json", s.adminOnly(s.handleAdminState))
 	mux.HandleFunc("GET /admin/events.json", s.adminOnly(s.handleAdminEvents))
+	mux.HandleFunc("GET /admin/manage.js", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(manageScript)
+	}))
+	s.registerManage(mux)
 }
 
 // adminOnly asks for the admin login and keeps the panel's answers out of caches, frames and other sites.

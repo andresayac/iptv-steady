@@ -29,6 +29,7 @@ import (
 	"iptv-steady/internal/httpapi"
 	"iptv-steady/internal/ranking"
 	"iptv-steady/internal/relay"
+	"iptv-steady/internal/settings"
 	"iptv-steady/internal/testkit"
 )
 
@@ -77,7 +78,11 @@ func standFor(t *testing.T, cfg *config.Config) *stand {
 		ranker = ranking.New(cfg.Ranking)
 	}
 	engine := relay.NewEngine(cfg.File, cfg.Live, pool, log, ranker)
-	front := httptest.NewServer(httpapi.New(cfg, manager, pool, engine).Handler())
+	store, err := settings.Open(cfg.DataDir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(httpapi.New(cfg, manager, pool, engine, store).Handler())
 	t.Cleanup(front.Close)
 	return &stand{t: t, cfg: cfg, pool: pool, manager: manager, recorder: log, front: front}
 }

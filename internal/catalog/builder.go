@@ -15,11 +15,13 @@ import (
 	"iptv-steady/internal/xtream"
 )
 
-// Source is the catalog of one account. Empty Sections publishes everything.
+// Source is the catalog of one account. Empty Sections publishes everything. Tag is shown after the name of each
+// channel the account carries.
 type Source struct {
 	Account  string
 	Data     *xtream.Catalog
 	Sections []string
+	Tag      string
 }
 
 func (s Source) publishes(kind xtream.Kind) bool {
@@ -77,8 +79,14 @@ func (b *Builder) Build(sources []Source) *Catalog {
 		reading.Go(func() { read[i] = b.collect(kind, sources) })
 	}
 	reading.Wait()
+	tags := map[string]string{}
+	for _, source := range sources {
+		if tag := strings.TrimSpace(source.Tag); tag != "" {
+			tags[source.Account] = tag
+		}
+	}
 	for i, kind := range xtream.Kinds {
-		catalog.sections[kind] = b.section(kind, read[i])
+		catalog.sections[kind] = b.section(kind, read[i], tags)
 	}
 	return catalog
 }
@@ -136,9 +144,9 @@ func newStats() Stats {
 	return Stats{Accounts: map[string]*AccountStats{}, BlockedContent: map[string]int{}, HiddenCategories: map[string]int{}}
 }
 
-func (b *Builder) section(kind xtream.Kind, read sectionRows) *Section {
+func (b *Builder) section(kind xtream.Kind, read sectionRows, tags map[string]string) *Section {
 	stats := read.stats
-	section := &Section{Kind: kind, slim: b.cfg.SlimLists}
+	section := &Section{Kind: kind, slim: b.cfg.SlimLists, tags: tags}
 	categories := map[string]*categoryTally{}
 	groups := b.group(kind, read.list, &stats)
 	numbers := b.number(groups)
@@ -147,7 +155,7 @@ func (b *Builder) section(kind xtream.Kind, read sectionRows) *Section {
 			stats.BlockedRows += len(g.rows)
 			continue
 		}
-		section.Titles = append(section.Titles, b.title(kind, g, numbers[i], categories, &stats))
+		section.Titles = append(section.Titles, b.title(kind, g, numbers[i], categories, tags, &stats))
 	}
 	section.Categories = b.orderCategories(kind, categories)
 	section.Stats = stats
@@ -513,7 +521,7 @@ func fill(target *string, value xtream.Text) {
 	}
 }
 
-func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[string]*categoryTally, stats *Stats) *Title {
+func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[string]*categoryTally, tags map[string]string, stats *Stats) *Title {
 	slices.SortStableFunc(g.rows, playsBefore)
 	year := commonYear(g.rows)
 	t := &Title{ID: id, Year: year, Name: b.displayName(kind, g.rows[0], year)}
@@ -525,18 +533,23 @@ func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[stri
 		if added, _ := strconv.ParseInt(string(r.stream.Added), 10, 64); added > 0 && (earliest == 0 || added < earliest) {
 			earliest = added
 		}
-		t.Copies = append(t.Copies, Copy{Account: r.account, ID: r.id, Extension: string(r.stream.Extension), Score: r.score})
-		accounts[r.account] = true
-		if !r.hidden && !listed[r.categoryKey] {
-			listed[r.categoryKey] = true
-			t.Categories = append(t.Categories, b.registerCategory(kind, r, categories))
+		var category int64
+		if !r.hidden {
+			if !listed[r.categoryKey] {
+				listed[r.categoryKey] = true
+				t.Categories = append(t.Categories, b.registerCategory(kind, r, categories))
+			}
+			category = categories[r.categoryKey].id
 		}
+		t.Copies = append(t.Copies, Copy{Account: r.account, ID: r.id, Extension: string(r.stream.Extension), Score: r.score, Category: category})
+		accounts[r.account] = true
 	}
 	if earliest > 0 {
 		t.Added = strconv.FormatInt(earliest, 10)
 	}
 	if kind == xtream.Live {
-		t.Name = b.tagged(t.Name, t.Copies)
+		t.plain = t.Name
+		t.Name = tagged(t.Name, t.Copies, tags)
 		if i := slices.IndexFunc(g.rows, func(r *row) bool { return r.guided }); i >= 0 {
 			t.EPG = g.rows[i].guide
 		}
@@ -547,17 +560,17 @@ func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[stri
 
 // tagged adds to a channel's name the tags of the accounts that carry it, in the order of their copies: quality, then
 // the order of the accounts, as in "Caracol TV [MH+GP]". Only the name shown changes, so channel numbers stay the same.
-func (b *Builder) tagged(name string, copies []Copy) string {
-	var tags []string
+func tagged(name string, copies []Copy, tags map[string]string) string {
+	var shown []string
 	for _, c := range copies {
-		if tag := strings.TrimSpace(b.cfg.ChannelTags[c.Account]); tag != "" && !slices.Contains(tags, tag) {
-			tags = append(tags, tag)
+		if tag := tags[c.Account]; tag != "" && !slices.Contains(shown, tag) {
+			shown = append(shown, tag)
 		}
 	}
-	if len(tags) == 0 {
+	if len(shown) == 0 {
 		return name
 	}
-	return name + " [" + strings.Join(tags, "+") + "]"
+	return name + " [" + strings.Join(shown, "+") + "]"
 }
 
 func fillMetadata(t *Title, kind xtream.Kind, s *xtream.Stream) {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/guide"
 	"iptv-steady/internal/relay"
+	"iptv-steady/internal/settings"
 	"iptv-steady/internal/xtream"
 )
 
@@ -34,10 +34,16 @@ type Server struct {
 	guides  *guide.Store
 	devices *devices
 	started time.Time
+	// store holds the users and the accounts; streams, what each user plays.
+	store   *settings.Store
+	streams *streams
 }
 
-func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engine *relay.Engine) *Server {
-	return &Server{cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool), guides: guide.NewStore(pool, guideRefresh), devices: newDevices(), started: time.Now()}
+func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engine *relay.Engine, store *settings.Store) *Server {
+	return &Server{
+		cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool),
+		guides: guide.NewStore(pool, guideRefresh), devices: newDevices(), started: time.Now(), store: store, streams: newStreams(),
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -92,6 +98,7 @@ func (s *Server) Run(ctx context.Context) error {
 		IdleTimeout:       s.cfg.Server.IdleTimeout,
 	}
 	go s.guides.Run(ctx)
+	go s.watchExpiry(ctx)
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), s.cfg.Server.ShutdownTimeout)
@@ -103,18 +110,6 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	return nil
-}
-
-func (s *Server) authenticate(username, password string) *config.User {
-	var found *config.User
-	for i := range s.cfg.Users {
-		user := &s.cfg.Users[i]
-		match := subtle.ConstantTimeCompare([]byte(user.Username), []byte(username)) & subtle.ConstantTimeCompare([]byte(user.Password), []byte(password))
-		if match == 1 {
-			found = user
-		}
-	}
-	return found
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

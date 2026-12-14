@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -21,10 +22,22 @@ import (
 	"iptv-steady/internal/xtream"
 )
 
+// seriesEntry is a series' seasons as every account holds them. Its body for each scope is written when first asked for.
 type seriesEntry struct {
-	body     []byte
+	title      *catalog.Title
+	info       map[string]any
+	seasonInfo map[int]map[string]any
+	// slots are the episodes in order: by season, then by number.
+	slots    []*episodeSlot
 	episodes map[int64][]relay.Source
 	lengths  map[int64]time.Duration
+	bodies   sync.Map
+}
+
+// movieEntry is a film's details, as its providers give them.
+type movieEntry struct {
+	info   map[string]any
+	length time.Duration
 }
 
 // Details serves title information on demand and merges the seasons each account holds.
@@ -32,7 +45,7 @@ type Details struct {
 	cfg     config.Details
 	catalog *catalog.Manager
 	pool    *accounts.Pool
-	movies  *ttlcache.Cache[[]byte]
+	movies  *ttlcache.Cache[*movieEntry]
 	shows   *ttlcache.Cache[*seriesEntry]
 	warming sync.Map
 }
@@ -40,9 +53,16 @@ type Details struct {
 func newDetails(cfg config.Details, manager *catalog.Manager, pool *accounts.Pool) *Details {
 	return &Details{
 		cfg: cfg, catalog: manager, pool: pool,
-		movies: ttlcache.New[[]byte](cfg.CacheEntries),
+		movies: ttlcache.New[*movieEntry](cfg.CacheEntries),
 		shows:  ttlcache.New[*seriesEntry](cfg.CacheEntries),
 	}
+}
+
+// forget drops the details fetched so far, as when accounts change: a series then lists the episodes of the accounts in
+// use.
+func (d *Details) forget() {
+	d.movies.Clear()
+	d.shows.Clear()
 }
 
 func cacheKey(id int64) string { return strconv.FormatInt(id, 10) }
@@ -91,40 +111,50 @@ func number(value any) int {
 	return 0
 }
 
-func (d *Details) movie(ctx context.Context, title *catalog.Title) []byte {
+func (d *Details) movieEntry(ctx context.Context, title *catalog.Title) *movieEntry {
 	key := cacheKey(title.ID)
 	if cached, found := d.movies.Get(key); found {
 		return cached
 	}
 	info := d.fetchMovieInfo(ctx, title)
 	fillInfo(info, title, "movie_image")
+	entry := newMovieEntry(info)
+	d.movies.Set(key, entry, d.cfg.VODTTL)
+	return entry
+}
+
+func newMovieEntry(info map[string]any) *movieEntry {
+	return &movieEntry{info: info, length: xtream.Info(info).RunningTime()}
+}
+
+// movie is a film's details as the scope shows them: the categories its accounts list it in, the extension of the copy
+// it plays first.
+func (d *Details) movie(ctx context.Context, title *catalog.Title, scope catalog.Scope) []byte {
+	entry := d.movieEntry(ctx, title)
+	categories := title.CategoriesIn(scope)
+	if len(categories) == 0 {
+		categories = title.Categories
+	}
 	body, _ := json.Marshal(map[string]any{
-		"info": info,
+		"info": entry.info,
 		"movie_data": map[string]any{
 			"stream_id": title.ID, "name": title.Name, "title": title.BareName(), "added": title.Added,
-			"category_id": strconv.FormatInt(title.Categories[0], 10), "category_ids": title.Categories,
-			"container_extension": title.PreferredExtension(), "custom_sid": "", "direct_source": "",
+			"category_id": strconv.FormatInt(categories[0], 10), "category_ids": categories,
+			"container_extension": title.ExtensionIn(scope), "custom_sid": "", "direct_source": "",
 		},
 	})
-	d.movies.Set(key, body, d.cfg.VODTTL)
 	return body
 }
 
 // movieLength is the running time in the details already fetched. When they are not, they are fetched in the background,
 // so that the requests a player makes after its first one know it.
 func (d *Details) movieLength(title *catalog.Title) time.Duration {
-	body, found := d.movies.Get(cacheKey(title.ID))
+	entry, found := d.movies.Get(cacheKey(title.ID))
 	if !found {
 		d.warm(title)
 		return 0
 	}
-	var parsed struct {
-		Info map[string]any `json:"info"`
-	}
-	if json.Unmarshal(body, &parsed) != nil {
-		return 0
-	}
-	return xtream.Info(parsed.Info).RunningTime()
+	return entry.length
 }
 
 func (d *Details) warm(title *catalog.Title) {
@@ -133,7 +163,7 @@ func (d *Details) warm(title *catalog.Title) {
 	}
 	go func() {
 		defer d.warming.Delete(title.ID)
-		d.movie(context.Background(), title)
+		d.movieEntry(context.Background(), title)
 	}()
 }
 
@@ -173,8 +203,13 @@ func (d *Details) askMovieInfo(ctx context.Context, version catalog.Copy) map[st
 	var answer struct {
 		Info json.RawMessage `json:"info"`
 	}
+	account := d.pool.Get(version.Account)
+	if account == nil {
+		// Removed or disabled since the catalog was built.
+		return nil
+	}
 	attempt, cancel := context.WithTimeout(ctx, d.cfg.VODTimeout)
-	err := d.pool.Get(version.Account).Client.Get(attempt, "get_vod_info", url.Values{"vod_id": {version.ID}}, &answer)
+	err := account.Client().Get(attempt, "get_vod_info", url.Values{"vod_id": {version.ID}}, &answer)
 	cancel()
 	if err != nil {
 		slog.Debug("movie details failed", "error", err)
@@ -236,6 +271,7 @@ func parseEpisodes(value any) []parsedEpisode {
 type episodeSlot struct {
 	season  int
 	number  int
+	id      int64
 	data    map[string]any
 	sources []relay.Source
 }
@@ -244,11 +280,15 @@ func (d *Details) fetchSeries(ctx context.Context, title *catalog.Title) []map[s
 	answers := make([]map[string]any, len(title.Copies))
 	var group sync.WaitGroup
 	for i, version := range title.Copies {
+		account := d.pool.Get(version.Account)
+		if account == nil {
+			continue
+		}
 		group.Go(func() {
 			attempt, cancel := context.WithTimeout(ctx, d.cfg.SeriesTimeout)
 			defer cancel()
 			var answer map[string]any
-			if err := d.pool.Get(version.Account).Client.Get(attempt, "get_series_info", url.Values{"series_id": {version.ID}}, &answer); err != nil {
+			if err := account.Client().Get(attempt, "get_series_info", url.Values{"series_id": {version.ID}}, &answer); err != nil {
 				slog.Debug("series details failed", "error", err)
 				return
 			}
@@ -289,10 +329,7 @@ func (d *Details) series(ctx context.Context, title *catalog.Title) (*seriesEntr
 			slots[slotKey].sources = append(slots[slotKey].sources, source)
 		}
 	}
-	entry, err := d.assemble(title, slots, info, seasonInfo)
-	if err != nil {
-		return nil, err
-	}
+	entry := d.assemble(title, slots, info, seasonInfo)
 	d.shows.Set(key, entry, d.cfg.SeriesTTL)
 	return entry, nil
 }
@@ -308,46 +345,61 @@ func collectSeasons(value any, into map[int]map[string]any) {
 	}
 }
 
-func (d *Details) assemble(title *catalog.Title, slots map[[2]int]*episodeSlot, info map[string]any, seasonInfo map[int]map[string]any) (*seriesEntry, error) {
-	entry := &seriesEntry{episodes: map[int64][]relay.Source{}, lengths: map[int64]time.Duration{}}
-	bySeason := map[int][]*episodeSlot{}
+func (d *Details) assemble(title *catalog.Title, slots map[[2]int]*episodeSlot, info map[string]any, seasonInfo map[int]map[string]any) *seriesEntry {
+	entry := &seriesEntry{title: title, info: info, seasonInfo: seasonInfo, episodes: map[int64][]relay.Source{}, lengths: map[int64]time.Duration{}}
 	for _, slot := range slots {
-		bySeason[slot.season] = append(bySeason[slot.season], slot)
+		entry.slots = append(entry.slots, slot)
 	}
-	episodes := map[string][]map[string]any{}
-	seasonNumbers := make([]int, 0, len(bySeason))
-	for season, list := range bySeason {
-		seasonNumbers = append(seasonNumbers, season)
-		slices.SortFunc(list, func(x, y *episodeSlot) int { return cmp.Compare(x.number, y.number) })
-		rows := make([]map[string]any, 0, len(list))
-		for _, slot := range list {
-			id := d.catalog.IDs().AssignEpisode(title.ID, slot.season, slot.number)
-			entry.episodes[id] = slot.sources
-			if info, ok := slot.data["info"].(map[string]any); ok {
-				entry.lengths[id] = xtream.Info(info).RunningTime()
-			}
-			slot.data["id"] = strconv.FormatInt(id, 10)
-			slot.data["season"] = slot.season
-			slot.data["episode_num"] = slot.number
-			slot.data["direct_source"] = ""
-			rows = append(rows, slot.data)
+	slices.SortFunc(entry.slots, func(x, y *episodeSlot) int {
+		return cmp.Or(cmp.Compare(x.season, y.season), cmp.Compare(x.number, y.number))
+	})
+	for _, slot := range entry.slots {
+		slot.id = d.catalog.IDs().AssignEpisode(title.ID, slot.season, slot.number)
+		entry.episodes[slot.id] = slot.sources
+		if info, ok := slot.data["info"].(map[string]any); ok {
+			entry.lengths[slot.id] = xtream.Info(info).RunningTime()
 		}
-		episodes[strconv.Itoa(season)] = rows
-	}
-	slices.Sort(seasonNumbers)
-	seasons := make([]map[string]any, 0, len(seasonNumbers))
-	for _, n := range seasonNumbers {
-		season := seasonInfo[n]
-		if season == nil {
-			season = map[string]any{"season_number": n, "name": fmt.Sprintf("Season %d", n), "cover": title.Icon}
-		}
-		season["episode_count"] = len(bySeason[n])
-		seasons = append(seasons, season)
+		slot.data["id"] = strconv.FormatInt(slot.id, 10)
+		slot.data["season"] = slot.season
+		slot.data["episode_num"] = slot.number
+		slot.data["direct_source"] = ""
 	}
 	fillInfo(info, title, "cover")
-	var err error
-	entry.body, err = json.Marshal(map[string]any{"seasons": seasons, "info": info, "episodes": episodes})
-	return entry, err
+	return entry
+}
+
+// body is the series as the scope shows it: the episodes its accounts hold, in the seasons they fill.
+func (e *seriesEntry) body(scope catalog.Scope) ([]byte, error) {
+	if cached, found := e.bodies.Load(scope.Key()); found {
+		return cached.([]byte), nil
+	}
+	episodes := map[string][]map[string]any{}
+	var seasonNumbers []int
+	for _, slot := range e.slots {
+		if !slices.ContainsFunc(slot.sources, func(s relay.Source) bool { return scope.Allows(s.Account) }) {
+			continue
+		}
+		season := strconv.Itoa(slot.season)
+		if len(episodes[season]) == 0 {
+			seasonNumbers = append(seasonNumbers, slot.season)
+		}
+		episodes[season] = append(episodes[season], slot.data)
+	}
+	seasons := make([]map[string]any, 0, len(seasonNumbers))
+	for _, n := range seasonNumbers {
+		season := maps.Clone(e.seasonInfo[n])
+		if season == nil {
+			season = map[string]any{"season_number": n, "name": fmt.Sprintf("Season %d", n), "cover": e.title.Icon}
+		}
+		season["episode_count"] = len(episodes[strconv.Itoa(n)])
+		seasons = append(seasons, season)
+	}
+	body, err := json.Marshal(map[string]any{"seasons": seasons, "info": e.info, "episodes": episodes})
+	if err != nil {
+		return nil, err
+	}
+	e.bodies.Store(scope.Key(), body)
+	return body, nil
 }
 
 func (d *Details) episodeMedia(ctx context.Context, episode int64) (relay.Media, bool) {

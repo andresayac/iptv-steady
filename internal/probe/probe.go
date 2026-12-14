@@ -232,7 +232,7 @@ func (p *prober) copy(ctx context.Context, account *accounts.Account, version ca
 func (p *prober) full(ctx context.Context, account *accounts.Account) (bool, string) {
 	checking, cancel := context.WithTimeout(ctx, infoTimeout)
 	defer cancel()
-	status, err := account.Client.Status(checking)
+	status, err := account.Client().Status(checking)
 	if err != nil {
 		return true, "status check failed: " + err.Error()
 	}
@@ -248,7 +248,7 @@ func (p *prober) info(ctx context.Context, account *accounts.Account, version ca
 	var answer struct {
 		Info xtream.Info `json:"info"`
 	}
-	if account.Client.Get(asking, "get_vod_info", url.Values{"vod_id": {version.ID}}, &answer) != nil {
+	if account.Client().Get(asking, "get_vod_info", url.Values{"vod_id": {version.ID}}, &answer) != nil {
 		return
 	}
 	r.length = answer.Info.RunningTime()
@@ -256,16 +256,16 @@ func (p *prober) info(ctx context.Context, account *accounts.Account, version ca
 }
 
 func (p *prober) open(ctx context.Context, account *accounts.Account, version catalog.Copy, rangeHeader string) (*http.Response, error) {
-	target := account.Client.StreamURL(xtream.VOD, version.ID, version.Extension)
+	target := account.Client().StreamURL(xtream.VOD, version.ID, version.Extension)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, account.Client.Sanitize(err)
+		return nil, account.Client().Sanitize(err)
 	}
 	request.Header.Set("User-Agent", p.pool.UserAgent())
 	request.Header.Set("Range", rangeHeader)
 	response, err := p.pool.StreamClient().Do(request)
 	if err != nil {
-		return nil, account.Client.Sanitize(err)
+		return nil, account.Client().Sanitize(err)
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		response.Body.Close()

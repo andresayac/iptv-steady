@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,7 +31,8 @@ const idsSaveSpacing = 5 * time.Second
 
 // Manager keeps the last good catalog of every account on disk, so a provider failure never empties the published catalog.
 type Manager struct {
-	accounts []config.Account
+	// accounts are those in use, in order of preference. They are replaced whole, never changed.
+	accounts atomic.Pointer[[]config.Account]
 	pool     *accounts.Pool
 	builder  *Builder
 	ids      *IDs
@@ -36,6 +40,22 @@ type Manager struct {
 	interval time.Duration
 	current  atomic.Pointer[Catalog]
 	syncing  sync.Mutex
+	// changed wakes Run when the accounts changed; pending names those to read from their providers then.
+	changed chan struct{}
+	mu      sync.Mutex
+	rebuild bool
+	pending map[string]bool
+	reads   map[string]Read
+}
+
+// Read is how an account's catalog was last read from its provider.
+type Read struct {
+	Reading bool `json:"reading"`
+	// FetchedAt is when the provider sent the catalog in use, zero before the first.
+	FetchedAt time.Time `json:"fetched_at,omitzero"`
+	// FailedAt and Error tell of the last read that failed, if it came after the last that worked.
+	FailedAt time.Time `json:"failed_at,omitzero"`
+	Error    string    `json:"error,omitempty"`
 }
 
 func NewManager(cfg *config.Config, pool *accounts.Pool) (*Manager, error) {
@@ -51,7 +71,66 @@ func NewManager(cfg *config.Config, pool *accounts.Pool) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{accounts: cfg.Accounts, pool: pool, builder: builder, ids: ids, rawDir: rawDir, interval: cfg.Sync.Interval}, nil
+	m := &Manager{pool: pool, builder: builder, ids: ids, rawDir: rawDir, interval: cfg.Sync.Interval, changed: make(chan struct{}, 1), pending: map[string]bool{}, reads: map[string]Read{}}
+	m.accounts.Store(enabled(cfg.Accounts))
+	return m, nil
+}
+
+func enabled(all []config.Account) *[]config.Account {
+	list := slices.DeleteFunc(slices.Clone(all), func(a config.Account) bool { return a.Disabled })
+	return &list
+}
+
+// Apply takes the accounts after the panel changed them. Run builds the catalog again from what is saved, so that an
+// account removed or switched off leaves it at once, then reads those named in fetch from their providers.
+func (m *Manager) Apply(accounts []config.Account, fetch ...string) {
+	m.accounts.Store(enabled(accounts))
+	m.mu.Lock()
+	m.rebuild = true
+	m.mu.Unlock()
+	m.Refresh(fetch...)
+}
+
+// Refresh has Run read these accounts' catalogs from their providers now.
+func (m *Manager) Refresh(names ...string) {
+	m.mu.Lock()
+	for _, name := range names {
+		m.pending[name] = true
+		read := m.reads[name]
+		read.Reading = true
+		m.reads[name] = read
+	}
+	m.mu.Unlock()
+	select {
+	case m.changed <- struct{}{}:
+	default:
+	}
+}
+
+// Forget deletes the saved catalog of an account that is gone, so that another account given its name starts afresh.
+func (m *Manager) Forget(account string) {
+	m.mu.Lock()
+	delete(m.reads, account)
+	delete(m.pending, account)
+	m.mu.Unlock()
+	if err := os.Remove(m.rawPath(account)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("deleting the catalog of a removed account", "account", account, "error", err)
+	}
+}
+
+// Reads tells how each account's catalog was last read.
+func (m *Manager) Reads() map[string]Read {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.reads)
+}
+
+func (m *Manager) noteRead(account string, change func(*Read)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	read := m.reads[account]
+	change(&read)
+	m.reads[account] = read
 }
 
 func (m *Manager) Current() *Catalog { return m.current.Load() }
@@ -74,7 +153,7 @@ func (m *Manager) Restore() bool { return m.restore(true) }
 func (m *Manager) Peek() bool { return m.restore(false) }
 
 func (m *Manager) restore(save bool) bool {
-	all := m.pool.All()
+	all := *m.accounts.Load()
 	read := make([]*xtream.Catalog, len(all))
 	var reading sync.WaitGroup
 	for i, account := range all {
@@ -84,7 +163,8 @@ func (m *Manager) restore(save bool) bool {
 	var sources []Source
 	for i, account := range all {
 		if read[i] != nil {
-			sources = append(sources, m.source(account.Name, read[i]))
+			sources = append(sources, source(account, read[i]))
+			m.noteRead(account.Name, func(r *Read) { r.FetchedAt = read[i].FetchedAt })
 		}
 	}
 	if len(sources) == 0 {
@@ -103,12 +183,12 @@ func (m *Manager) Sync(ctx context.Context) error {
 		return ErrSyncRunning
 	}
 	defer m.syncing.Unlock()
-	all := m.pool.All()
+	all := *m.accounts.Load()
 	fetched := make([]*xtream.Catalog, len(all))
 	failures := make([]error, len(all))
 	var group sync.WaitGroup
 	for i, account := range all {
-		group.Go(func() { fetched[i], failures[i] = fetchUsable(ctx, account) })
+		group.Go(func() { fetched[i], failures[i] = m.fetch(ctx, account.Name) })
 	}
 	group.Wait()
 
@@ -121,10 +201,8 @@ func (m *Manager) Sync(ctx context.Context) error {
 			if data, err = m.readRaw(account.Name); err != nil {
 				continue
 			}
-		} else if err := m.writeRaw(account.Name, data); err != nil {
-			slog.Error("saving account catalog", "account", account.Name, "error", err)
 		}
-		sources = append(sources, m.source(account.Name, data))
+		sources = append(sources, source(account, data))
 	}
 	if len(sources) > 0 {
 		m.publish(sources)
@@ -132,18 +210,69 @@ func (m *Manager) Sync(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (m *Manager) source(account string, data *xtream.Catalog) Source {
-	source := Source{Account: account, Data: data}
-	for _, configured := range m.accounts {
-		if configured.Name == account {
-			source.Sections = configured.Sections
+func source(account config.Account, data *xtream.Catalog) Source {
+	return Source{Account: account.Name, Data: data, Sections: account.Sections, Tag: account.Tag}
+}
+
+// fetch reads an account's catalog from its provider and saves it.
+func (m *Manager) fetch(ctx context.Context, name string) (*xtream.Catalog, error) {
+	account := m.pool.Get(name)
+	if account == nil {
+		m.noteRead(name, func(r *Read) { r.Reading = false })
+		return nil, fmt.Errorf("%s: the account is not in use", name)
+	}
+	m.noteRead(name, func(r *Read) { r.Reading = true })
+	data, err := fetchUsable(ctx, account)
+	if err == nil {
+		if err := m.writeRaw(name, data); err != nil {
+			slog.Error("saving account catalog", "account", name, "error", err)
 		}
 	}
-	return source
+	m.noteRead(name, func(r *Read) {
+		r.Reading = false
+		if err != nil {
+			r.FailedAt, r.Error = time.Now().UTC(), account.Client().Sanitize(err).Error()
+			return
+		}
+		r.FetchedAt, r.FailedAt, r.Error = data.FetchedAt, time.Time{}, ""
+	})
+	return data, err
+}
+
+// applyChanges builds the catalog again for the accounts in use now, reads the accounts pending from their providers,
+// and builds it once more with what they sent.
+func (m *Manager) applyChanges(ctx context.Context) {
+	m.syncing.Lock()
+	defer m.syncing.Unlock()
+	m.mu.Lock()
+	rebuild := m.rebuild
+	m.rebuild = false
+	names := slices.Collect(maps.Keys(m.pending))
+	clear(m.pending)
+	m.mu.Unlock()
+	if rebuild && !m.restore(true) && m.Current() != nil {
+		// No account has a catalog: the last one is no longer true.
+		m.publish(nil)
+	}
+	if len(names) == 0 {
+		return
+	}
+	failures := make([]error, len(names))
+	var group sync.WaitGroup
+	for i, name := range names {
+		group.Go(func() { _, failures[i] = m.fetch(ctx, name) })
+	}
+	group.Wait()
+	if err := errors.Join(failures...); err != nil {
+		slog.Warn("reading the catalog of a changed account failed", "error", err)
+	}
+	if slices.Contains(failures, nil) {
+		m.restore(true)
+	}
 }
 
 func fetchUsable(ctx context.Context, account *accounts.Account) (*xtream.Catalog, error) {
-	data, err := account.Client.FetchCatalog(ctx)
+	data, err := account.Client().FetchCatalog(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +312,8 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			m.syncAndLog(ctx)
+		case <-m.changed:
+			m.applyChanges(ctx)
 		case <-m.ids.Handed():
 			// Saved at once, so that a crash loses none of the numbers players were given.
 			m.SaveIDs()

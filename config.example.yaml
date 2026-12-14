@@ -9,14 +9,24 @@ server:
 
 data_dir: data
 
+# With the panel on, users and accounts are read from here only the first time it runs. They are then kept in the data
+# directory, and the panel changes them: add them there, or leave them out here.
 users:
   - username: ${PROXY_USER}
     password: ${PROXY_PASSWORD}
     # How many devices may play at once on this login; 0 for no limit. A device is a player at an address, however
     # many requests it opens, and keeps its place 30 seconds after its last stream ends.
     max_connections: 5
+    # Only what these accounts carry, and only their copies. Omit it for every account, those added later too.
+    # accounts: [provider-one]
+    # Only these sections: vod, series, live. Omit it for all.
+    # sections: [live]
+    # The login ends at this moment. Omit it to never end it.
+    # expires_at: 2027-01-01T05:00:00Z
+    # note: Living room TV
+    # disabled: true
 
-# The panel at /admin: who watches what, accounts, usage and problems. Without a login it is off.
+# The panel at /admin: who watches what, users, accounts, usage and problems. Without a login it is off.
 # admin:
 #   username: ${ADMIN_USER}
 #   password: ${ADMIN_PASSWORD}
@@ -38,6 +48,10 @@ accounts:
     # release_lag: 9s
     # The same for channels, which some providers free sooner. Omit it to use release_lag.
     # live_release_lag: 2s
+    # Shown after the name of each channel this account carries: "Caracol TV [P2]".
+    # tag: P2
+    # Leaves the account out: nothing plays from it and its titles leave the catalog.
+    # disabled: true
 
 upstream:
   user_agent: "VLC/3.0.20 LibVLC/3.0.20"
@@ -153,7 +167,8 @@ catalog:
   original_names: false
 
   # Short tags shown after the name of each channel an account carries, in the order of their copies: "Caracol TV [P1+P2]".
-  # Channel numbers stay the same. Omit it to show none.
+  # Channel numbers stay the same. Omit it to show none. With the panel on, read only the first time it runs: each
+  # account's tag is then set in the panel.
   # channel_tags:
   #   provider-one: P1
   #   provider-two: P2

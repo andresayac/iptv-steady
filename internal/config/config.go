@@ -7,10 +7,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -48,25 +50,89 @@ type Server struct {
 	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
 }
 
+// User is a viewer's login. Once the server has started, users live in the data directory and the admin panel changes
+// them: those of the configuration only fill it the first time.
 type User struct {
-	Username       string `yaml:"username"`
-	Password       string `yaml:"password"`
-	MaxConnections int    `yaml:"max_connections"`
+	Username       string `yaml:"username" json:"username"`
+	Password       string `yaml:"password" json:"password"`
+	MaxConnections int    `yaml:"max_connections" json:"max_connections"`
+	// Accounts limits the user to what these accounts carry: their titles and their copies. Empty means every account.
+	Accounts []string `yaml:"accounts" json:"accounts,omitempty"`
+	// Sections limits what the user sees: vod, series, live. Empty means all.
+	Sections []string `yaml:"sections" json:"sections,omitempty"`
+	// ExpiresAt ends the login at that moment. Zero never ends it.
+	ExpiresAt time.Time `yaml:"expires_at" json:"expires_at,omitzero"`
+	Note      string    `yaml:"note" json:"note,omitempty"`
+	Disabled  bool      `yaml:"disabled" json:"disabled,omitempty"`
 }
 
+// Expired reports that the login has ended at now.
+func (u *User) Expired(now time.Time) bool {
+	return !u.ExpiresAt.IsZero() && !now.Before(u.ExpiresAt)
+}
+
+// Sees reports whether the user may see a section: vod, series or live.
+func (u *User) Sees(section string) bool {
+	return len(u.Sections) == 0 || slices.Contains(u.Sections, section)
+}
+
+// Account is a provider's login. Once the server has started, accounts live in the data directory and the admin panel
+// changes them: those of the configuration only fill it the first time.
 type Account struct {
-	Name           string `yaml:"name"`
-	URL            string `yaml:"url"`
-	Username       string `yaml:"username"`
-	Password       string `yaml:"password"`
-	MaxConnections int    `yaml:"max_connections"`
+	Name           string `yaml:"name" json:"name"`
+	URL            string `yaml:"url" json:"url"`
+	Username       string `yaml:"username" json:"username"`
+	Password       string `yaml:"password" json:"password"`
+	MaxConnections int    `yaml:"max_connections" json:"max_connections"`
 	// Sections limits what this account publishes: vod, series, live. Empty means all.
-	Sections []string `yaml:"sections"`
+	Sections []string `yaml:"sections" json:"sections,omitempty"`
 	// ReleaseLag is how long the provider keeps counting a connection after it closes: until then it still takes one of
 	// the account's places, and a new one waits for it instead of being refused. Zero for providers that free it at once.
-	ReleaseLag time.Duration `yaml:"release_lag"`
+	ReleaseLag time.Duration `yaml:"release_lag" json:"release_lag,omitempty"`
 	// LiveReleaseLag is the same for channel connections, which some providers free sooner. Zero means ReleaseLag.
-	LiveReleaseLag time.Duration `yaml:"live_release_lag"`
+	LiveReleaseLag time.Duration `yaml:"live_release_lag" json:"live_release_lag,omitempty"`
+	// Tag is shown after the name of each channel the account carries. Empty shows none.
+	Tag string `yaml:"tag" json:"tag,omitempty"`
+	// Disabled leaves the account out: nothing plays from it and its titles leave the catalog until it is on again.
+	Disabled bool `yaml:"disabled" json:"disabled,omitempty"`
+}
+
+// accountName keeps names usable as file names: an account's catalog is saved under its name.
+var accountName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`)
+
+// Problems lists what is wrong with the account, and tidies its address.
+func (a *Account) Problems() []string {
+	var p problems
+	parsed, err := url.Parse(a.URL)
+	valid := err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+	p.require(accountName.MatchString(a.Name), "account %q needs a name of letters, digits, dots, dashes or underscores", a.Name)
+	p.require(valid, "account %q has an invalid url", a.Name)
+	p.require(a.Username != "" && a.Password != "", "account %q needs a username and a password", a.Name)
+	p.require(a.MaxConnections >= 0, "account %q has a negative max_connections", a.Name)
+	for _, section := range a.Sections {
+		p.require(slices.Contains(knownSections, section), "account %q has an unknown section %q", a.Name, section)
+	}
+	p.require(a.ReleaseLag >= 0 && a.LiveReleaseLag >= 0, "account %q has a negative release_lag or live_release_lag", a.Name)
+	a.URL = strings.TrimRight(a.URL, "/")
+	return p
+}
+
+// Problems lists what is wrong with the user. accounts names the accounts that exist; nil skips that check.
+func (u *User) Problems(accounts []string) []string {
+	var p problems
+	p.require(u.Username != "" && u.Password != "", "user %q needs a username and a password", u.Username)
+	// Players put both in the addresses of streams, one path segment each.
+	p.require(!strings.ContainsAny(u.Username+u.Password, "/\\?#") && !strings.ContainsFunc(u.Username+u.Password, unicode.IsSpace), "user %q has a slash, a space, ? or # in its username or password", u.Username)
+	p.require(u.MaxConnections >= 0, "user %q has a negative max_connections", u.Username)
+	for _, section := range u.Sections {
+		p.require(slices.Contains(knownSections, section), "user %q has an unknown section %q", u.Username, section)
+	}
+	if accounts != nil {
+		for _, account := range u.Accounts {
+			p.require(slices.Contains(accounts, account), "user %q names an unknown account %q", u.Username, account)
+		}
+	}
+	return p
 }
 
 type Upstream struct {
@@ -338,30 +404,29 @@ func (c *Config) Validate() error {
 	p.require(c.Server.Listen != "", "server.listen is required")
 	p.require(c.DataDir != "", "data_dir is required")
 	p.require(c.Upstream.UserAgent != "", "upstream.user_agent is required")
-	p.require(len(c.Users) > 0, "at least one user is required")
-	p.require(len(c.Accounts) > 0, "at least one account is required")
+	// With an admin login, users and accounts can be added in the panel.
+	panel := c.Admin.Username != ""
+	p.require(len(c.Users) > 0 || panel, "at least one user is required, or the panel on to add them")
+	p.require(len(c.Accounts) > 0 || panel, "at least one account is required, or the panel on to add them")
 	p.require(len(c.File.RetryDelays) > 0, "file.retry_delays is required")
 	p.require(len(c.Live.RetryDelays) > 0, "live.retry_delays is required")
-	for i, u := range c.Users {
-		p.require(u.Username != "" && u.Password != "", "users[%d] needs a username and a password", i)
-	}
 	if c.Admin != (Admin{}) {
 		p.require(c.Admin.Username != "" && len(c.Admin.Password) >= minAdminPassword, "admin needs a username and a password of at least %d characters", minAdminPassword)
 	}
 	seen := map[string]bool{}
 	for i := range c.Accounts {
 		a := &c.Accounts[i]
-		parsed, err := url.Parse(a.URL)
-		valid := err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
-		p.require(valid, "accounts[%d] has an invalid url", i)
-		p.require(a.Name != "" && !seen[a.Name], "accounts[%d] needs a unique name", i)
-		p.require(a.Username != "" && a.Password != "", "account %q needs a username and a password", a.Name)
-		for _, section := range a.Sections {
-			p.require(slices.Contains(knownSections, section), "account %q has an unknown section %q", a.Name, section)
-		}
-		p.require(a.ReleaseLag >= 0 && a.LiveReleaseLag >= 0, "account %q has a negative release_lag or live_release_lag", a.Name)
+		p = append(p, a.Problems()...)
+		p.require(!seen[a.Name], "accounts[%d] needs a unique name", i)
 		seen[a.Name] = true
-		a.URL = strings.TrimRight(a.URL, "/")
+	}
+	names := slices.Collect(maps.Keys(seen))
+	users := map[string]bool{}
+	for i := range c.Users {
+		u := &c.Users[i]
+		p = append(p, u.Problems(names)...)
+		p.require(!users[u.Username], "users[%d] needs a unique username", i)
+		users[u.Username] = true
 	}
 	for section := range c.Catalog.Categories.Sections {
 		p.require(slices.Contains(knownSections, section), "catalog.categories.sections has an unknown section %q", section)

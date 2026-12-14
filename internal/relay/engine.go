@@ -278,10 +278,6 @@ func (e *Engine) available(kind xtream.Kind, source Source) bool {
 	return account != nil && !account.Blocked() && !account.Refused() && !account.Full() && !account.Busy() && !e.isDead(kind, source)
 }
 
-func (e *Engine) streamURL(kind xtream.Kind, source Source, extension string) string {
-	return e.pool.Get(source.Account).Client.StreamURL(kind, source.ID, extension)
-}
-
 func sleep(ctx context.Context, duration time.Duration) bool {
 	if duration <= 0 {
 		return ctx.Err() == nil

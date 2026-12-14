@@ -24,11 +24,20 @@ type Store struct {
 	mu      sync.Mutex
 	last    map[string]*parsed
 	current atomic.Pointer[Guide]
+	renew   chan struct{}
 }
 
 // NewStore keeps the guide of the pool's accounts, renewed every so often.
 func NewStore(pool *accounts.Pool, every time.Duration) *Store {
-	return &Store{pool: pool, every: every, last: map[string]*parsed{}}
+	return &Store{pool: pool, every: every, last: map[string]*parsed{}, renew: make(chan struct{}, 1)}
+}
+
+// Renew asks Run to read the guides again now, as when accounts changed.
+func (s *Store) Renew() {
+	select {
+	case s.renew <- struct{}{}:
+	default:
+	}
 }
 
 // Current returns the joined guide without waiting, or nil before the first one is ready.
@@ -59,6 +68,7 @@ func (s *Store) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(s.every):
+		case <-s.renew:
 		}
 	}
 }
@@ -71,7 +81,7 @@ func (s *Store) refreshLocked(ctx context.Context) (*Guide, error) {
 		group.Go(func() {
 			guide, err := fetch(ctx, s.pool, account)
 			if err != nil {
-				slog.Warn("guide skipped", "account", account.Name, "error", account.Client.Sanitize(err))
+				slog.Warn("guide skipped", "account", account.Name, "error", account.Client().Sanitize(err))
 				return
 			}
 			fetched[i] = guide
@@ -79,14 +89,19 @@ func (s *Store) refreshLocked(ctx context.Context) (*Guide, error) {
 	}
 	group.Wait()
 	var guides []*parsed
+	kept := make(map[string]*parsed, len(all))
 	for i, account := range all {
 		if fetched[i] != nil {
-			s.last[account.Name] = fetched[i]
+			kept[account.Name] = fetched[i]
+		} else if last := s.last[account.Name]; last != nil {
+			kept[account.Name] = last
 		}
-		if last := s.last[account.Name]; last != nil {
-			guides = append(guides, last)
+		if guide := kept[account.Name]; guide != nil {
+			guides = append(guides, guide)
 		}
 	}
+	// The guides of accounts no longer in use go.
+	s.last = kept
 	if len(guides) == 0 {
 		return nil, ErrNoGuide
 	}
@@ -96,7 +111,7 @@ func (s *Store) refreshLocked(ctx context.Context) (*Guide, error) {
 }
 
 func fetch(ctx context.Context, pool *accounts.Pool, account *accounts.Account) (*parsed, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, account.Client.GuideURL(), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, account.Client().GuideURL(), nil)
 	if err != nil {
 		return nil, err
 	}

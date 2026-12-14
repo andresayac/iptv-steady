@@ -138,8 +138,12 @@ func (e *Engine) ServeHLS(w http.ResponseWriter, r *http.Request, viewer Viewer,
 	failure := errNoSources
 	for _, source := range e.ordered(media, nil) {
 		account := e.pool.Get(source.Account)
+		if account == nil {
+			// Removed since the copies were ordered.
+			continue
+		}
 		opened := time.Now()
-		up, err := e.fetchPart(r.Context(), account, source, e.streamURL(media.Kind, source, extension))
+		up, err := e.fetchPart(r.Context(), account, source, account.Client().StreamURL(media.Kind, source.ID, extension))
 		if r.Context().Err() != nil {
 			return
 		}
@@ -167,7 +171,7 @@ func (e *Engine) ServeHLSPart(w http.ResponseWriter, r *http.Request, viewer Vie
 	sealed, _, _ := strings.Cut(name, ".")
 	listed, err := e.sealer.open(sealed)
 	account := e.pool.Get(listed.account)
-	if err != nil || listed.user != viewer.User || account == nil || !mayFetch(account.Client.Host(), listed.address) {
+	if err != nil || listed.user != viewer.User || account == nil || !mayFetch(account.Client().Host(), listed.address) {
 		http.NotFound(w, r)
 		return
 	}

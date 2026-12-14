@@ -4,15 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"iptv-steady/internal/config"
+	"iptv-steady/internal/settings"
 	"iptv-steady/internal/testkit"
 )
 
@@ -140,4 +145,80 @@ func lastAddress(playlist []byte) string {
 		}
 	}
 	return address
+}
+
+func TestTheFirstStartKeepsUsersAndAccountsInTheDataDirectory(t *testing.T) {
+	cfg := testkit.Config(t, testkit.NewPanel(t))
+	cfg.Server.Listen = freeAddress(t)
+	base := "http://" + cfg.Server.Listen
+	cfg.Catalog.ChannelTags = map[string]string{testkit.AccountName(0): "P"}
+	cfg.Admin = config.Admin{Username: "admin", Password: "a-long-admin-password"}
+
+	stop := serve(t, cfg)
+	waitFor(t, "the proxy", func() bool {
+		status, _ := fetch(t, base+"/healthz")
+		return status == http.StatusOK
+	})
+	stop()
+
+	for _, file := range []string{settings.UsersFile, settings.AccountsFile} {
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, file)); err != nil {
+			t.Fatalf("%s was not saved: %v", file, err)
+		}
+	}
+	saved, err := settings.Open(cfg.DataDir, &config.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users, accounts := saved.Users(), saved.Accounts(); len(users) != 1 || users[0].Username != testkit.ViewerName || len(accounts) != 1 || accounts[0].Tag != "P" {
+		t.Fatalf("users %+v, accounts %+v", users, accounts)
+	}
+	changed := *cfg
+	changed.Users = []config.User{{Username: "from-config", Password: "ignored"}}
+	stop = serve(t, &changed)
+	defer stop()
+	waitFor(t, "the restarted proxy", func() bool {
+		status, _ := fetch(t, base+"/healthz")
+		return status == http.StatusOK
+	})
+	login := func(username, password string) string {
+		_, body := fetch(t, fmt.Sprintf("%s/player_api.php?username=%s&password=%s", base, username, password))
+		return string(body)
+	}
+	if strings.Contains(login("from-config", "ignored"), `"auth":1`) || !strings.Contains(login(testkit.ViewerName, testkit.ViewerPassword), `"auth":1`) {
+		t.Fatal("after the first start, logins should come from the data directory, not the configuration")
+	}
+}
+
+func TestWithoutThePanelUsersComeFromTheConfigurationAtEveryStart(t *testing.T) {
+	cfg := testkit.Config(t, testkit.NewPanel(t))
+	cfg.Server.Listen = freeAddress(t)
+	base := "http://" + cfg.Server.Listen
+	login := func(username, password string) string {
+		_, body := fetch(t, fmt.Sprintf("%s/player_api.php?username=%s&password=%s", base, username, password))
+		return string(body)
+	}
+	started := func() {
+		waitFor(t, "the proxy", func() bool {
+			status, _ := fetch(t, base+"/healthz")
+			return status == http.StatusOK
+		})
+	}
+
+	stop := serve(t, cfg)
+	started()
+	stop()
+	for _, file := range []string{settings.UsersFile, settings.AccountsFile} {
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, file)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s was saved with no panel to change it: %v", file, err)
+		}
+	}
+	changed := *cfg
+	changed.Users = []config.User{{Username: "added-later", Password: "in-the-config"}}
+	stop = serve(t, &changed)
+	defer stop()
+	started()
+	if !strings.Contains(login("added-later", "in-the-config"), `"auth":1`) {
+		t.Fatal("without the panel, a user added to the configuration should log in after a restart")
+	}
 }

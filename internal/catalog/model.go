@@ -7,12 +7,13 @@ import (
 	"iptv-steady/internal/xtream"
 )
 
-// Copy is one account's version of a title.
+// Copy is one account's version of a title. Category is the category its account lists it in, 0 when hidden.
 type Copy struct {
 	Account   string
 	ID        string
 	Extension string
 	Score     int
+	Category  int64
 }
 
 type Title struct {
@@ -35,6 +36,8 @@ type Title struct {
 	Backdrop    []string
 	Categories  []int64
 	Copies      []Copy
+	// plain is a channel's name before the tags of its accounts.
+	plain string
 }
 
 // BareName is the title without the year suffix added for display.
@@ -71,7 +74,11 @@ type Section struct {
 	Categories []*Category
 	Stats      Stats
 
-	slim       bool
+	slim bool
+	// tags are the accounts' channel tags; scope, the accounts whose titles this section shows, all for a whole section.
+	tags       map[string]string
+	scope      Scope
+	views      sync.Map
 	index      map[int64]*Title
 	list       Payload
 	categories Payload

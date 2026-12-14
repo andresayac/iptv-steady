@@ -19,10 +19,14 @@ import (
 	"iptv-steady/internal/probe"
 	"iptv-steady/internal/ranking"
 	"iptv-steady/internal/relay"
+	"iptv-steady/internal/settings"
 	"iptv-steady/internal/xtream"
 )
 
 type App struct {
+	store *settings.Store
+	// panel is on when the configuration has an admin login: only then are users and accounts kept in the data directory.
+	panel     bool
 	dataDir   string
 	eventsDir string
 	journal   *events.Journal
@@ -34,6 +38,15 @@ type App struct {
 }
 
 func New(cfg *config.Config) (*App, error) {
+	store, err := settings.Open(cfg.DataDir, cfg)
+	if err != nil {
+		return nil, err
+	}
+	// Users and accounts are those the panel keeps. The configuration's fill the data directory the first time the panel
+	// runs, and are the ones in use for as long as it never has.
+	running := *cfg
+	running.Users, running.Accounts = store.Users(), store.Accounts()
+	cfg = &running
 	eventsDir := events.Dir(cfg.DataDir)
 	journal, err := events.Open(eventsDir, cfg.Events.RetentionDays)
 	if err != nil {
@@ -47,7 +60,10 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	board := learnedBoard(cfg, eventsDir)
 	engine := relay.NewEngine(cfg.File, cfg.Live, pool, events.Tee(journal, board), rankerOf(board))
-	return &App{dataDir: cfg.DataDir, eventsDir: eventsDir, journal: journal, board: board, pool: pool, catalog: manager, engine: engine, server: httpapi.New(cfg, manager, pool, engine)}, nil
+	return &App{
+		store: store, panel: cfg.Admin.Username != "", dataDir: cfg.DataDir, eventsDir: eventsDir, journal: journal, board: board, pool: pool, catalog: manager, engine: engine,
+		server: httpapi.New(cfg, manager, pool, engine, store),
+	}, nil
 }
 
 // learnedBoard starts the ranking from the events kept on disk, so a restart forgets nothing.
@@ -79,6 +95,14 @@ func (a *App) Serve(ctx context.Context) error {
 	// Only serving reads the key, so a command run as another user never makes a file the service cannot read.
 	if err := a.engine.KeepSealKey(filepath.Join(a.dataDir, "hls.key")); err != nil {
 		slog.Warn("HLS channels will need opening again after a restart", "error", err)
+	}
+	// Without the panel nothing could change the saved lists, so the configuration's stay the ones read.
+	if unsaved := a.store.Unsaved(); a.panel && len(unsaved) > 0 {
+		if err := a.store.Keep(); err != nil {
+			slog.Warn("users and accounts could not be saved in the data directory: the panel cannot change them", "error", err)
+		} else {
+			slog.Info("users and accounts saved in the data directory: the admin panel changes them, and those in the configuration are no longer read", "files", unsaved)
+		}
 	}
 	var background sync.WaitGroup
 	background.Go(func() { a.pool.Run(ctx) })

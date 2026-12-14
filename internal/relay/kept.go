@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -67,8 +68,26 @@ func (e *Engine) unkeepAll(account string) []*fileSession {
 	return taken
 }
 
+// Disconnect closes the sessions kept for a user's players, as when the user may no longer play.
+func (e *Engine) Disconnect(user string) {
+	e.kept.mu.Lock()
+	var taken []*fileSession
+	for key, s := range e.kept.byKey {
+		if s.viewer.User == user {
+			delete(e.kept.byKey, key)
+			s.idle.Stop()
+			taken = append(taken, s)
+		}
+	}
+	e.kept.mu.Unlock()
+	for _, s := range taken {
+		s.close()
+	}
+}
+
 // takeKept returns the session kept for the viewer's title when it holds the first byte the request asks for, or the
-// byte before it. A kept session that does not is closed, so that its place is free for the request.
+// byte before it, and plays from an account the request may use. A kept session that does not is closed, so that its
+// place is free for the request.
 func (e *Engine) takeKept(viewer Viewer, media Media, want byteRange) *fileSession {
 	if e.file.Linger <= 0 {
 		return nil
@@ -84,7 +103,8 @@ func (e *Engine) takeKept(viewer Viewer, media Media, want byteRange) *fileSessi
 	if s == nil {
 		return nil
 	}
-	if offset, known := s.offsetOf(want); known && s.queue.seek(offset) {
+	allowed := slices.ContainsFunc(media.Sources, func(source Source) bool { return source.Account == s.servingAccount() })
+	if offset, known := s.offsetOf(want); allowed && known && s.queue.seek(offset) {
 		return s
 	}
 	s.close()

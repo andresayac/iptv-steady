@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"iptv-steady/internal/accounts"
+	"iptv-steady/internal/config"
 	"iptv-steady/internal/testkit"
 )
 
@@ -141,5 +142,68 @@ func TestPlacesFreeInTheOrderTheirLagsEnd(t *testing.T) {
 	took, ready := waited(a, time.Second)
 	if !ready || took > 500*time.Millisecond {
 		t.Fatalf("waited %s, ready %v; the channel's place frees first though it closed last", took, ready)
+	}
+}
+
+func TestAnAccountKeepsItsConnectionsWhenItsSettingsChange(t *testing.T) {
+	cfg := testkit.Config(t, testkit.NewPanel(t))
+	pool := accounts.NewPool(cfg)
+	name := testkit.AccountName(0)
+	account := pool.Get(name)
+	release := account.Acquire(false)
+	defer release()
+	client := account.Client()
+
+	changed := cfg.Accounts[0]
+	changed.MaxConnections = 1
+	pool.Set([]config.Account{changed})
+
+	if pool.Get(name) != account || account.Open() != 1 || !account.Full() {
+		t.Fatalf("the account lost its connection or kept its old limit: open %d, full %v", account.Open(), account.Full())
+	}
+	if account.Client() != client {
+		t.Fatal("a new limit should not change the login")
+	}
+	relogged := changed
+	relogged.Password = "another-secret"
+	pool.Set([]config.Account{relogged})
+	if account.Client() == client || pool.Get(name) != account {
+		t.Fatal("a new password should give the account a new client, and keep the account")
+	}
+	off := relogged
+	off.Disabled = true
+	pool.Set([]config.Account{off})
+	if pool.Get(name) != nil || len(pool.All()) != 0 {
+		t.Fatal("an account switched off is still in the pool")
+	}
+}
+
+func TestAnAccountAddedWhileThePoolRunsIsCheckedAtOnce(t *testing.T) {
+	cfg := testkit.Config(t, testkit.NewPanel(t))
+	added := cfg.Accounts[0]
+	cfg.Accounts = nil
+	pool := accounts.NewPool(cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		pool.Run(ctx)
+		close(stopped)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+
+	pool.Set([]config.Account{added})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for pool.Get(added.Name).Health() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the new account was never checked")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if health := pool.Get(added.Name).Health(); !health.Status.Authorized {
+		t.Fatalf("health = %+v", health)
 	}
 }

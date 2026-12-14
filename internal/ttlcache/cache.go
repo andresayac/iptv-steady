@@ -41,6 +41,13 @@ func (c *Cache[V]) Set(key string, value V, ttl time.Duration) {
 	c.entries[key] = entry[V]{value, time.Now().Add(ttl)}
 }
 
+// Clear drops every entry.
+func (c *Cache[V]) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.entries)
+}
+
 func (c *Cache[V]) evict() {
 	now := time.Now()
 	for key, item := range c.entries {

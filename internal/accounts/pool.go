@@ -20,16 +20,19 @@ type Health struct {
 	Err       string
 }
 
-// Account tracks one provider login: open streams, health and a circuit breaker.
+// Account tracks one provider login: open streams, health and a circuit breaker. Its settings can change while it
+// works; its connections and its record stay.
 type Account struct {
-	Name   string
-	Client *xtream.Client
+	Name string
 
-	configuredMax   int
+	client          atomic.Pointer[xtream.Client]
+	configuredMax   atomic.Int64
 	breakerFailures int32
 	breakerCooldown time.Duration
-	releaseLag      time.Duration
-	liveReleaseLag  time.Duration
+	releaseLag      atomic.Int64
+	liveReleaseLag  atomic.Int64
+	// settings is what the account was last given. Only the pool, holding its lock, reads it.
+	settings config.Account
 
 	open         atomic.Int32
 	health       atomic.Pointer[Health]
@@ -44,9 +47,9 @@ type Account struct {
 
 // Acquire takes one of the account's places for a connection, for a channel or for a file, and returns its release.
 func (a *Account) Acquire(live bool) func() {
-	lag := a.releaseLag
-	if live && a.liveReleaseLag > 0 {
-		lag = a.liveReleaseLag
+	lag := time.Duration(a.releaseLag.Load())
+	if liveLag := time.Duration(a.liveReleaseLag.Load()); live && liveLag > 0 {
+		lag = liveLag
 	}
 	a.open.Add(1)
 	return sync.OnceFunc(func() {
@@ -77,9 +80,12 @@ func (a *Account) counted(now time.Time) []time.Time {
 	return kept
 }
 
+// Client is what talks to the provider, with the account's current address and login.
+func (a *Account) Client() *xtream.Client { return a.client.Load() }
+
 func (a *Account) limit() int {
-	if a.configuredMax > 0 {
-		return a.configuredMax
+	if configured := int(a.configuredMax.Load()); configured > 0 {
+		return configured
 	}
 	if health := a.health.Load(); health != nil {
 		return health.Status.Max
@@ -191,9 +197,13 @@ func (a *Account) Succeeded() { a.failures.Store(0) }
 func (a *Account) Health() *Health { return a.health.Load() }
 
 func (a *Account) refresh(ctx context.Context, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	checking, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	status, err := a.Client.Status(ctx)
+	status, err := a.Client().Status(checking)
+	if ctx.Err() != nil {
+		// Stopped, maybe because the login changed: what this check learned is about the old one.
+		return ctx.Err()
+	}
 	health := &Health{Status: status, CheckedAt: time.Now().UTC()}
 	previous := a.health.Load()
 	if err != nil {
@@ -213,8 +223,19 @@ type Pool struct {
 	upstream config.Upstream
 	stream   *http.Client
 	api      *http.Client
-	accounts []*Account
-	byName   map[string]*Account
+	members  atomic.Pointer[members]
+
+	mu sync.Mutex
+	// running is the context Run was given, nil while it does not run. watching stops each account's status checks.
+	running  context.Context
+	watching map[string]context.CancelFunc
+	checks   sync.WaitGroup
+}
+
+// members are the accounts in order of preference. They are replaced whole, never changed.
+type members struct {
+	list   []*Account
+	byName map[string]*Account
 }
 
 // Stream connections are abandoned mid-body, so they are never reused or compressed.
@@ -229,34 +250,74 @@ func newTransport(cfg config.Upstream, headerTimeout time.Duration, reusable boo
 	}
 }
 
+// NewPool holds the configuration's accounts, but the disabled ones.
 func NewPool(cfg *config.Config) *Pool {
 	api := &http.Client{Timeout: cfg.Upstream.CatalogTimeout, Transport: newTransport(cfg.Upstream, cfg.Upstream.CatalogHeaderTimeout, true)}
 	pool := &Pool{
 		upstream: cfg.Upstream,
 		stream:   &http.Client{Transport: newTransport(cfg.Upstream, cfg.Upstream.HeaderTimeout, false)},
 		api:      api,
-		byName:   map[string]*Account{},
+		watching: map[string]context.CancelFunc{},
 	}
-	for _, a := range cfg.Accounts {
-		credentials := xtream.Credentials{Name: a.Name, BaseURL: a.URL, Username: a.Username, Password: a.Password}
-		account := &Account{
-			Name:            a.Name,
-			Client:          xtream.NewClient(credentials, cfg.Upstream.UserAgent, api),
-			configuredMax:   a.MaxConnections,
-			breakerFailures: int32(cfg.Upstream.BreakerFailures),
-			breakerCooldown: cfg.Upstream.BreakerCooldown,
-			releaseLag:      a.ReleaseLag,
-			liveReleaseLag:  a.LiveReleaseLag,
-		}
-		pool.accounts = append(pool.accounts, account)
-		pool.byName[a.Name] = account
-	}
+	pool.members.Store(&members{byName: map[string]*Account{}})
+	pool.Set(cfg.Accounts)
 	return pool
 }
 
-func (p *Pool) Get(name string) *Account { return p.byName[name] }
+// Set makes the pool hold these accounts, in this order, leaving out the disabled ones. An account that stays keeps its
+// connections and its record; one whose address or login changed is checked again at once.
+func (p *Pool) Set(accounts []config.Account) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	before := p.members.Load()
+	next := &members{byName: map[string]*Account{}}
+	var relogged []*Account
+	for _, settings := range accounts {
+		if settings.Disabled {
+			continue
+		}
+		account := before.byName[settings.Name]
+		if account == nil {
+			account = &Account{Name: settings.Name, breakerFailures: int32(p.upstream.BreakerFailures), breakerCooldown: p.upstream.BreakerCooldown}
+			relogged = append(relogged, account)
+		} else if account.settings.URL != settings.URL || account.settings.Username != settings.Username || account.settings.Password != settings.Password {
+			// What the old login's checks and failures said is not about the new one.
+			account.health.Store(nil)
+			account.failures.Store(0)
+			account.blockedUntil.Store(0)
+			account.busyUntil.Store(0)
+			relogged = append(relogged, account)
+		}
+		if account.settings.URL != settings.URL || account.settings.Username != settings.Username || account.settings.Password != settings.Password {
+			credentials := xtream.Credentials{Name: settings.Name, BaseURL: settings.URL, Username: settings.Username, Password: settings.Password}
+			account.client.Store(xtream.NewClient(credentials, p.upstream.UserAgent, p.api))
+		}
+		account.configuredMax.Store(int64(settings.MaxConnections))
+		account.releaseLag.Store(int64(settings.ReleaseLag))
+		account.liveReleaseLag.Store(int64(settings.LiveReleaseLag))
+		account.settings = settings
+		next.list = append(next.list, account)
+		next.byName[settings.Name] = account
+	}
+	p.members.Store(next)
+	if p.running == nil {
+		return
+	}
+	for name, stop := range p.watching {
+		if next.byName[name] == nil {
+			stop()
+			delete(p.watching, name)
+		}
+	}
+	for _, account := range relogged {
+		p.watchLocked(account)
+	}
+}
 
-func (p *Pool) All() []*Account { return p.accounts }
+func (p *Pool) Get(name string) *Account { return p.members.Load().byName[name] }
+
+// All returns the accounts in order of preference. The list is shared: never change it.
+func (p *Pool) All() []*Account { return p.members.Load().list }
 
 func (p *Pool) StreamClient() *http.Client { return p.stream }
 
@@ -267,19 +328,40 @@ func (p *Pool) UserAgent() string { return p.upstream.UserAgent }
 // BusyWait is how long a stream waits for an account that is busy for a while only.
 func (p *Pool) BusyWait() time.Duration { return p.upstream.BusyWait }
 
-// Run keeps account status fresh, waiting longer after each failure so a provider that is down or rate limiting is not pressed further.
+// Run keeps account status fresh, waiting longer after each failure so a provider that is down or rate limiting is not
+// pressed further. Accounts Set adds while it runs are checked at once.
 func (p *Pool) Run(ctx context.Context) {
-	var group sync.WaitGroup
-	for _, account := range p.accounts {
-		group.Go(func() { p.watch(ctx, account) })
+	p.mu.Lock()
+	p.running = ctx
+	for _, account := range p.All() {
+		p.watchLocked(account)
 	}
-	group.Wait()
+	p.mu.Unlock()
+	<-ctx.Done()
+	p.mu.Lock()
+	p.running = nil
+	clear(p.watching)
+	p.mu.Unlock()
+	p.checks.Wait()
+}
+
+// watchLocked starts the account's checks, stopping those it had. The caller holds mu, and Run runs.
+func (p *Pool) watchLocked(account *Account) {
+	if stop := p.watching[account.Name]; stop != nil {
+		stop()
+	}
+	ctx, stop := context.WithCancel(p.running)
+	p.watching[account.Name] = stop
+	p.checks.Go(func() {
+		defer stop()
+		p.watch(ctx, account)
+	})
 }
 
 func (p *Pool) watch(ctx context.Context, account *Account) {
 	wait := p.upstream.StatusInterval
 	for {
-		if err := account.refresh(ctx, p.upstream.StatusTimeout); err != nil {
+		if err := account.refresh(ctx, p.upstream.StatusTimeout); err != nil && ctx.Err() == nil {
 			slog.Warn("account check failed", "error", err)
 			wait = min(wait*2, p.upstream.StatusMaxBackoff)
 		} else {

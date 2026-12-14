@@ -204,11 +204,11 @@ func retryAfter(header string, now time.Time) time.Duration {
 func (u *upstream) connect(ctx context.Context, pool *accounts.Pool, account *accounts.Account, request openRequest) error {
 	target := request.address
 	if target == "" {
-		target = account.Client.StreamURL(request.kind, request.source.ID, request.extension)
+		target = account.Client().StreamURL(request.kind, request.source.ID, request.extension)
 	}
 	outgoing, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return account.Client.Sanitize(err)
+		return account.Client().Sanitize(err)
 	}
 	outgoing.Header.Set("User-Agent", pool.UserAgent())
 	if request.rangeHeader != "" {
@@ -219,7 +219,7 @@ func (u *upstream) connect(ctx context.Context, pool *accounts.Pool, account *ac
 		if u.expired.Load() {
 			return errStalled
 		}
-		return fmt.Errorf("%w: %v", errUnreachable, account.Client.Sanitize(err))
+		return fmt.Errorf("%w: %v", errUnreachable, account.Client().Sanitize(err))
 	}
 	u.closer = response.Body
 	u.location = response.Request.URL

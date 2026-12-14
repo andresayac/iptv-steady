@@ -107,39 +107,36 @@ func yearText(year int) string {
 	return strconv.Itoa(year)
 }
 
+// row is a title as the section's scope shows it, listed in category.
 func (s *Section) row(number int, t *Title, category int64) any {
 	categoryID := strconv.FormatInt(category, 10)
+	categories := t.CategoriesIn(s.scope)
 	rating5, _ := strconv.ParseFloat(t.Rating5, 64)
 	switch s.Kind {
 	case xtream.Series:
-		out := seriesRow{Num: number, Name: t.Name, StreamType: "series", SeriesID: t.ID, Cover: t.Icon, Modified: t.Modified, Rating: t.Rating, Rating5: rating5, CategoryID: categoryID, CategoryIDs: t.Categories}
+		out := seriesRow{Num: number, Name: t.Name, StreamType: "series", SeriesID: t.ID, Cover: t.Icon, Modified: t.Modified, Rating: t.Rating, Rating5: rating5, CategoryID: categoryID, CategoryIDs: categories}
 		if !s.slim {
 			out.Title, out.Year, out.Plot, out.Cast, out.Director, out.Genre, out.ReleaseDate, out.Backdrop, out.Trailer, out.Runtime = t.BareName(), yearText(t.Year), t.Plot, t.Cast, t.Director, t.Genre, t.ReleaseDate, t.Backdrop, t.Trailer, t.Runtime
 		}
 		return out
 	case xtream.Live:
-		return liveRow{Num: number, Name: t.Name, StreamType: "live", StreamID: t.ID, StreamIcon: t.Icon, EPG: t.EPG, Added: t.Added, CategoryID: categoryID, CategoryIDs: t.Categories}
+		return liveRow{Num: number, Name: s.NameIn(t, s.scope), StreamType: "live", StreamID: t.ID, StreamIcon: t.Icon, EPG: t.EPG, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories}
 	}
-	out := vodRow{Num: number, Name: t.Name, StreamType: "movie", StreamID: t.ID, StreamIcon: t.Icon, Rating: t.Rating, Rating5: rating5, Added: t.Added, CategoryID: categoryID, CategoryIDs: t.Categories, Extension: t.PreferredExtension()}
+	out := vodRow{Num: number, Name: t.Name, StreamType: "movie", StreamID: t.ID, StreamIcon: t.Icon, Rating: t.Rating, Rating5: rating5, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories, Extension: t.ExtensionIn(s.scope)}
 	if !s.slim {
 		out.Title, out.Year, out.Plot, out.Cast, out.Director, out.Genre, out.ReleaseDate, out.Trailer, out.Runtime = t.BareName(), yearText(t.Year), t.Plot, t.Cast, t.Director, t.Genre, t.ReleaseDate, t.Trailer, t.Runtime
 	}
 	return out
 }
 
-func (t *Title) PreferredExtension() string {
-	if len(t.Copies) > 0 && t.Copies[0].Extension != "" {
-		return t.Copies[0].Extension
-	}
-	return defaultMovieExtension
-}
+func (t *Title) PreferredExtension() string { return t.ExtensionIn(Scope{}) }
 
 func (s *Section) prepare() {
 	s.index = make(map[int64]*Title, len(s.Titles))
 	rows := make([]any, 0, len(s.Titles))
 	for i, t := range s.Titles {
 		s.index[t.ID] = t
-		rows = append(rows, s.row(i+1, t, t.Categories[0]))
+		rows = append(rows, s.row(i+1, t, t.CategoriesIn(s.scope)[0]))
 	}
 	s.list = encodePayload(rows)
 	categories := make([]categoryRow, 0, len(s.Categories))
@@ -160,7 +157,7 @@ func (s *Section) ListCategory(category int64) Payload {
 	}
 	rows := []any{}
 	for _, t := range s.Titles {
-		if slices.Contains(t.Categories, category) {
+		if slices.Contains(t.CategoriesIn(s.scope), category) {
 			rows = append(rows, s.row(len(rows)+1, t, category))
 		}
 	}
