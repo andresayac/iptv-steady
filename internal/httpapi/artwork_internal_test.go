@@ -1,10 +1,14 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,5 +86,91 @@ func TestContentRangeTellsWhereAPieceStarts(t *testing.T) {
 		if got := [3]int64{start, total, map[bool]int64{true: 1, false: 0}[ok]}; got != want {
 			t.Errorf("contentRange(%q) = %v, want %v", value, got, want)
 		}
+	}
+}
+
+// slowImages serves a PNG at any path after pause, or answers status when it is not 200; it counts the requests.
+func slowImages(t *testing.T, pause time.Duration, status int) (*artwork, string, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		time.Sleep(pause)
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n" + strings.Repeat("\x07", 600)))
+	}))
+	t.Cleanup(host.Close)
+	upstream := config.Upstream{ConnectTimeout: time.Second, TLSTimeout: time.Second, HeaderTimeout: 5 * time.Second}
+	a := newArtwork(upstream, t.TempDir(), func() bool { return true })
+	a.perHost = 1
+	return a, host.URL, &requests
+}
+
+func TestAViewerWaitsForTheReadingAheadOfIt(t *testing.T) {
+	a, base, requests := slowImages(t, 150*time.Millisecond, http.StatusOK)
+	errs := make(chan error, 2)
+	for _, name := range []string{"/a.png", "/b.png"} {
+		go func() {
+			_, err := a.image(t.Context(), "images", base+name)
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("a viewer behind another reading should get its image: %v", err)
+		}
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("requests = %d", requests.Load())
+	}
+}
+
+func TestAViewerWhoLeavesWhileWaitingStartsNoReading(t *testing.T) {
+	a, base, requests := slowImages(t, 300*time.Millisecond, http.StatusOK)
+	go func() { _, _ = a.image(context.Background(), "images", base+"/a.png") }()
+	for requests.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := a.image(ctx, "images", base+"/b.png"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	a.queueWait = 20 * time.Millisecond
+	if _, err := a.image(t.Context(), "images", base+"/c.png"); !errors.Is(err, errArtBusy) {
+		t.Fatalf("a viewer who waited long enough should be told to come back: %v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if requests.Load() != 1 {
+		t.Fatalf("only the first image should have been read: %d requests", requests.Load())
+	}
+}
+
+func TestAnImageThatCouldNotBeReadIsRefusedWithoutAskingAgain(t *testing.T) {
+	a, base, requests := slowImages(t, 0, http.StatusNotFound)
+	for range 3 {
+		if _, err := a.image(t.Context(), "images", base+"/gone.png"); !errors.Is(err, errArtGone) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("the host was asked %d times", requests.Load())
+	}
+
+	busy := cutOff(fmt.Errorf("attempt: %w", errArtBusy))
+	if !errors.Is(busy, errArtCut) || !errors.Is(busy, errArtBusy) || !fromHost(busy) || fromHost(os.ErrPermission) {
+		t.Fatalf("causes: %v", busy)
+	}
+	a.remember("busy", busy)
+	a.remember("cut", cutOff(nil))
+	if until := a.failed["busy"].until; time.Until(until) > artBusyMemory {
+		t.Fatalf("a busy host's image is refused until %v", until)
+	}
+	if until := a.failed["cut"].until; time.Until(until) < artFailureMemory-time.Minute {
+		t.Fatalf("a cut image is refused until %v", until)
 	}
 }

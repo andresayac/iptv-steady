@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -315,10 +317,13 @@ func TestAnImageThatCannotBeResumedIsRefusedWhole(t *testing.T) {
 	if status, _, body := s.getFrom(led(s, host.URL+"/a.jpg"), pageOrigin); status != http.StatusBadGateway || len(body) > 100 {
 		t.Fatalf("a page should get a clean refusal, not part of an image: %d, %d bytes", status, len(body))
 	}
+	// Nothing of it is kept, and it is refused for a while without asking its host again.
 	before := requests.Load()
-	s.get(led(s, host.URL+"/a.jpg"))
-	if requests.Load() == before {
-		t.Fatal("nothing of a cut image should be kept")
+	if status, _, _ := s.get(led(s, host.URL+"/a.jpg")); status != http.StatusBadGateway || requests.Load() != before {
+		t.Fatalf("status %d, the host asked again: %v", status, requests.Load() != before)
+	}
+	if kept, _ := os.ReadDir(filepath.Join(s.cfg.DataDir, "art")); len(kept) > 0 {
+		t.Fatalf("kept %v", kept)
 	}
 }
 

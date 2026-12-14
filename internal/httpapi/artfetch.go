@@ -28,6 +28,8 @@ import (
 // asked. The server reads each image to its end, resuming where its host stopped, keeps it on disk, and serves it from
 // there: a page never gets half an image, and an image is read from its host once. The reading goes on when the viewer
 // leaves, so a slow image is there the next time, and viewers asking for an image meanwhile wait for the same reading.
+// An image its host never lets through is remembered for a while, so that it is refused at once instead of being read
+// again, and does not hold one of the few readings its host is given while viewers of other images wait.
 
 const (
 	// artLimit is the largest image kept.
@@ -38,16 +40,25 @@ const (
 	artRedirects    = 5
 	// sniffSize is how much of a file tells what it holds.
 	sniffSize = 512
-	// artBudget is how long the server goes on reading an image its host keeps cutting off.
-	artBudget = 10 * time.Minute
+	// artBudget is how long the server goes on reading an image its host keeps cutting off. A host that cuts an image
+	// off and resumes it gets it through in seconds; one that resumes nothing never does.
+	artBudget = 2 * time.Minute
 	// artStall ends a request that brings nothing for that long; the next one resumes where it stopped.
-	artStall = 20 * time.Second
+	artStall = 10 * time.Second
 	// artIdleReadings that bring nothing in a row end the reading of an image, each after a longer pause, up to
 	// artPause.
-	artIdleReadings = 30
+	artIdleReadings = 6
 	artPause        = 3 * time.Second
-	// artReadingsPerHost bounds the images read from one host at a time; past it, a viewer is told to come back.
+	// artReadingsPerHost bounds the images read from one host at a time. Past it, a viewer waits up to artQueueWait for
+	// a reading to end, and is then told to come back.
 	artReadingsPerHost = artConnsPerHost
+	artQueueWait       = 30 * time.Second
+	// artFailureMemory is how long an image that could not be read is refused without asking its host again;
+	// artBusyMemory, when its host only said it was busy.
+	artFailureMemory = 30 * time.Minute
+	artBusyMemory    = time.Minute
+	// artFailuresKept is how many failures are kept before those past their time are dropped.
+	artFailuresKept = 4096
 	// artCacheSize bounds the images kept on disk. Past it, those shown least recently go first.
 	artCacheSize = 2 << 30
 	// artHeader is the room before each kept image that holds its content type.
@@ -74,10 +85,22 @@ type artwork struct {
 	// size is about how many bytes dir holds; trimming reads the real figure.
 	size     atomic.Int64
 	trimming sync.Mutex
-	// readings are the images being read, by key; reading counts them by host.
+	// readings are the images being read, by key.
 	readings sync.Map
-	mu       sync.Mutex
-	reading  map[string]int
+	// perHost and queueWait are artReadingsPerHost and artQueueWait, which tests make smaller.
+	perHost   int
+	queueWait time.Duration
+	mu        sync.Mutex
+	// slots holds a token for each image being read from a host.
+	slots map[string]chan struct{}
+	// failed are the images that could not be read lately, by key.
+	failed map[string]artFailure
+}
+
+// artFailure is why an image could not be read, and until when it is refused for that.
+type artFailure struct {
+	err   error
+	until time.Time
 }
 
 // artDownload is the reading of one image, which every viewer asking for the image meanwhile waits for.
@@ -113,7 +136,8 @@ func newArtwork(cfg config.Upstream, dir string, localAllowed func() bool) *artw
 		}
 		return nil
 	}}
-	a := &artwork{client: client, userAgent: cfg.UserAgent, dir: dir, reading: map[string]int{}}
+	a := &artwork{client: client, userAgent: cfg.UserAgent, dir: dir, perHost: artReadingsPerHost, queueWait: artQueueWait,
+		slots: map[string]chan struct{}{}, failed: map[string]artFailure{}}
 	a.size.Store(a.tidy())
 	return a
 }
@@ -141,31 +165,43 @@ func artKey(address string) string {
 // image is the file that holds the image at address on host, read from its host the first time it is asked for.
 func (a *artwork) image(ctx context.Context, host, address string) (string, error) {
 	key := artKey(address)
-	path := filepath.Join(a.dir, key)
-	if _, err := os.Stat(path); err == nil {
-		now := time.Now()
-		_ = os.Chtimes(path, now, now)
-		return path, nil
+	if path, err, ok := a.known(key); ok {
+		return path, err
+	}
+	if found, ok := a.readings.Load(key); ok {
+		return wait(ctx, found.(*artDownload))
+	}
+	slot, err := a.claim(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	// While the viewer waited for a reading to end, the image may have come in, or failed, or begun to be read.
+	if path, err, ok := a.known(key); ok {
+		<-slot
+		return path, err
 	}
 	found, joined := a.readings.LoadOrStore(key, &artDownload{done: make(chan struct{})})
 	download := found.(*artDownload)
-	if !joined {
-		if !a.claim(host) {
-			download.err = errArtBusy
-			a.readings.Delete(key)
-			close(download.done)
-			return "", errArtBusy
-		}
-		go func() {
-			defer a.release(host)
-			download.path, download.err = a.download(key, address)
-			if download.err != nil {
-				slog.Debug("artwork unavailable", "host", host, "error", download.err)
-			}
-			a.readings.Delete(key)
-			close(download.done)
-		}()
+	if joined {
+		<-slot
+		return wait(ctx, download)
 	}
+	go func() {
+		defer func() { <-slot }()
+		download.path, download.err = a.download(key, address)
+		if download.err != nil {
+			slog.Debug("artwork unavailable", "host", host, "error", download.err)
+			if fromHost(download.err) {
+				a.remember(key, download.err)
+			}
+		}
+		a.readings.Delete(key)
+		close(download.done)
+	}()
+	return wait(ctx, download)
+}
+
+func wait(ctx context.Context, download *artDownload) (string, error) {
 	select {
 	case <-download.done:
 		return download.path, download.err
@@ -174,21 +210,78 @@ func (a *artwork) image(ctx context.Context, host, address string) (string, erro
 	}
 }
 
-func (a *artwork) claim(host string) bool {
+// known tells what is known of the image named key without reading it: the file that holds it, or why it was refused.
+func (a *artwork) known(key string) (string, error, bool) {
+	path := filepath.Join(a.dir, key)
+	if _, err := os.Stat(path); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+		return path, nil, true
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.reading[host] >= artReadingsPerHost {
-		return false
+	if failure, ok := a.failed[key]; ok {
+		if time.Now().Before(failure.until) {
+			return "", failure.err, true
+		}
+		delete(a.failed, key)
 	}
-	a.reading[host]++
-	return true
+	return "", nil, false
 }
 
-func (a *artwork) release(host string) {
+// fromHost tells whether err is the image host's doing, rather than this server's.
+func fromHost(err error) bool {
+	for _, cause := range []error{errArtGone, errArtRefused, errArtCut, errArtBusy, errLocalAddress} {
+		if errors.Is(err, cause) {
+			return true
+		}
+	}
+	return false
+}
+
+// remember refuses the image named key for a while, for err.
+func (a *artwork) remember(key string, err error) {
+	memory := artFailureMemory
+	if errors.Is(err, errArtBusy) {
+		memory = artBusyMemory
+	}
+	now := time.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.reading[host]--; a.reading[host] <= 0 {
-		delete(a.reading, host)
+	if len(a.failed) >= artFailuresKept {
+		for k, failure := range a.failed {
+			if !now.Before(failure.until) {
+				delete(a.failed, k)
+			}
+		}
+	}
+	a.failed[key] = artFailure{err: err, until: now.Add(memory)}
+}
+
+// claim takes one of the readings host is given, waiting up to queueWait for one to end. The slot it gives back is
+// released by receiving from it.
+func (a *artwork) claim(ctx context.Context, host string) (chan struct{}, error) {
+	a.mu.Lock()
+	slots := a.slots[host]
+	if slots == nil {
+		slots = make(chan struct{}, a.perHost)
+		a.slots[host] = slots
+	}
+	a.mu.Unlock()
+	select {
+	case slots <- struct{}{}:
+		return slots, nil
+	default:
+	}
+	timer := time.NewTimer(a.queueWait)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return slots, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, errArtBusy
 	}
 }
 
@@ -262,20 +355,28 @@ func (a *artwork) read(ctx context.Context, reading *artReading) error {
 		case errors.Is(err, errArtGone), errors.Is(err, errArtRefused), errors.Is(err, errLocalAddress):
 			return err
 		case ctx.Err() != nil, reading.written > 0 && !reading.ranges:
-			return fmt.Errorf("%w: %v", errArtCut, err)
+			return cutOff(err)
 		}
 		if reading.written > before {
 			idle = 0
 			continue
 		}
 		if idle++; idle >= artIdleReadings {
-			return fmt.Errorf("%w: %v", errArtCut, err)
+			return cutOff(err)
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(min(time.Duration(idle)*500*time.Millisecond, artPause)):
 		}
 	}
+}
+
+// cutOff is the end of a reading its host kept cutting off; err, the last request's, says why when it can.
+func cutOff(err error) error {
+	if err == nil {
+		return errArtCut
+	}
+	return fmt.Errorf("%w: %w", errArtCut, err)
 }
 
 // readOnce asks for the image, or the rest of it, and writes what comes until its host stops or the image ends.
