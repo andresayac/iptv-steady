@@ -4,15 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"syscall"
-	"time"
 
 	"iptv-steady/internal/catalog"
 	"iptv-steady/internal/config"
@@ -20,59 +16,12 @@ import (
 
 // Players in web pages fetch artwork with the page's own requests, which a browser lets them read only when the image
 // host says the page may: few do. With proxy_images on, lists, details and playlists name artwork on this server
-// instead, at /art/, and the server fetches it from its host.
+// instead, at /art/, and the server reads it from its host and keeps it: see artfetch.go.
 
-const (
-	artPath = "/art/"
-	// artLimit is the largest image relayed.
-	artLimit = 20 << 20
-	// artCaching lets browsers keep an image a day: hosts version artwork that changes in its address.
-	artCaching      = "public, max-age=86400"
-	artTimeout      = 30 * time.Second
-	artConnsPerHost = 8
-	artRedirects    = 5
-	// sniffSize is how much of an answer tells what it holds.
-	sniffSize = 512
-)
-
-var errLocalAddress = errors.New("artwork on a local address")
+const artPath = "/art/"
 
 // artKeys are the fields of details that hold artwork: an address, or a list of them.
 var artKeys = map[string]bool{"movie_image": true, "cover": true, "cover_big": true, "cover_tmdb": true, "backdrop_path": true, "stream_icon": true}
-
-// artwork fetches the images artwork addresses name.
-type artwork struct {
-	client *http.Client
-	// seen are the hosts details named artwork on, which the catalog may not.
-	seen sync.Map
-}
-
-func newArtwork(cfg config.Upstream, localAllowed func() bool) *artwork {
-	// The address an image host resolves to is checked when the connection opens, so that no host, nor any host it
-	// redirects to, makes the server ask for something on its own machine or network.
-	guard := func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if ip := net.ParseIP(host); err == nil && ip != nil && isLocalIP(ip) && !localAllowed() {
-			return errLocalAddress
-		}
-		return nil
-	}
-	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: cfg.ConnectTimeout, KeepAlive: cfg.TCPKeepAlive, Control: guard}).DialContext,
-		TLSHandshakeTimeout:   cfg.TLSTimeout,
-		ResponseHeaderTimeout: cfg.HeaderTimeout,
-		MaxConnsPerHost:       artConnsPerHost,
-		MaxIdleConnsPerHost:   artConnsPerHost,
-		IdleConnTimeout:       time.Minute,
-	}
-	client := &http.Client{Transport: transport, Timeout: artTimeout, CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-		if len(via) >= artRedirects {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	}}
-	return &artwork{client: client}
-}
 
 func isLocalIP(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
@@ -182,7 +131,8 @@ func artTarget(r *http.Request) (*url.URL, bool) {
 	return target, true
 }
 
-// handleArt relays an image the catalog or details named, with the headers that let any page read it.
+// handleArt serves an image the catalog or details named, read from its host the first time, with the headers that
+// let any page read it.
 func (s *Server) handleArt(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -193,78 +143,20 @@ func (s *Server) handleArt(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
-	if err != nil {
-		http.NotFound(w, r)
-		return
+	path, err := s.artwork.image(r.Context(), strings.ToLower(target.Host), target.String())
+	if err == nil {
+		err = serveArt(w, r, path)
 	}
-	request.Header.Set("User-Agent", s.cfg.Upstream.UserAgent)
-	request.Header.Set("Accept", "image/*")
-	for _, name := range []string{"If-None-Match", "If-Modified-Since"} {
-		if value := r.Header.Get(name); value != "" {
-			request.Header.Set(name, value)
-		}
-	}
-	response, err := s.artwork.client.Do(request)
-	if err != nil {
-		http.Error(w, "image unavailable", http.StatusBadGateway)
-		return
-	}
-	defer response.Body.Close()
-	header := w.Header()
 	switch {
-	case response.StatusCode == http.StatusNotModified:
-		copyArtHeaders(header, response.Header)
-		w.WriteHeader(http.StatusNotModified)
-		return
-	case response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone:
+	case err == nil:
+	case errors.Is(err, errArtGone):
 		http.NotFound(w, r)
-		return
-	case response.StatusCode != http.StatusOK || response.ContentLength > artLimit:
+	case errors.Is(err, errArtBusy):
+		w.Header().Set("Retry-After", "10")
+		http.Error(w, "image host busy, try again", http.StatusServiceUnavailable)
+	default:
 		http.Error(w, "image unavailable", http.StatusBadGateway)
-		return
 	}
-	head := make([]byte, sniffSize)
-	n, err := io.ReadFull(response.Body, head)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		http.Error(w, "image unavailable", http.StatusBadGateway)
-		return
-	}
-	head = head[:n]
-	contentType := response.Header.Get("Content-Type")
-	if !isImage(contentType) {
-		// Some hosts call every file application/octet-stream.
-		if contentType = http.DetectContentType(head); !isImage(contentType) {
-			http.Error(w, "not an image", http.StatusBadGateway)
-			return
-		}
-	}
-	copyArtHeaders(header, response.Header)
-	header.Set("Content-Type", contentType)
-	if response.ContentLength >= 0 {
-		header.Set("Content-Length", response.Header.Get("Content-Length"))
-	}
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
-	}
-	if _, err := w.Write(head); err != nil {
-		return
-	}
-	_, _ = io.Copy(w, io.LimitReader(response.Body, artLimit-int64(n)))
-}
-
-// copyArtHeaders keeps what lets a browser keep and check an image again, and stops an image opened on its own, such as
-// an SVG, from running scripts on this server's site.
-func copyArtHeaders(to, from http.Header) {
-	for _, name := range []string{"ETag", "Last-Modified"} {
-		if value := from.Get(name); value != "" {
-			to.Set(name, value)
-		}
-	}
-	to.Set("Cache-Control", artCaching)
-	to.Set("X-Content-Type-Options", "nosniff")
-	to.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 }
 
 func isImage(contentType string) bool {

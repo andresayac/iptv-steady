@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,30 +23,64 @@ const pageOrigin = "https://player.example"
 
 var pngImage = append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{7}, 600)...)
 
-// imageHost serves artwork as provider image hosts do: no CORS header, and sometimes no proper content type.
-func imageHost(t *testing.T) *httptest.Server {
+// imageHost serves artwork as provider image hosts do: no CORS header, and sometimes no proper content type. It counts
+// the requests for each path.
+func imageHost(t *testing.T) (*httptest.Server, func(path string) int) {
 	t.Helper()
+	var mu sync.Mutex
+	hits := map[string]int{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/logos/caracol.png", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("ETag", `"v1"`)
-		if r.Header.Get("If-None-Match") == `"v1"` {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(pngImage)
 	})
 	mux.HandleFunc("/public/images/d008", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Type", "image/*")
 		_, _ = w.Write(pngImage)
 	})
 	mux.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprint(w, "<html><script>alert(1)</script></html>")
 	})
-	host := httptest.NewServer(mux)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(host.Close)
-	return host
+	return host, func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return hits[path]
+	}
+}
+
+// cuttingHost sends an image a piece of at most cut bytes at a time and then drops the connection, as some image hosts
+// do while their cache does not hold it. With ranges it resumes where asked; without, it starts over each time.
+func cuttingHost(t *testing.T, image []byte, cut int, ranges bool, pause time.Duration) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		start, status := 0, http.StatusOK
+		header := w.Header()
+		if ranges {
+			header.Set("Accept-Ranges", "bytes")
+			if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start); err == nil {
+				status = http.StatusPartialContent
+				header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(image)-1, len(image)))
+			}
+		}
+		header.Set("Content-Type", "image/jpg")
+		header.Set("Content-Length", strconv.Itoa(len(image)-start))
+		time.Sleep(pause)
+		w.WriteHeader(status)
+		// Returning short of the length closes the connection: the reader sees the image cut off.
+		_, _ = w.Write(image[start:min(start+cut, len(image))])
+	}))
+	t.Cleanup(host.Close)
+	return host, &requests
 }
 
 func artworkPanel(t *testing.T, images string) *testkit.Panel {
@@ -114,7 +151,7 @@ func led(s *stand, address string) string {
 }
 
 func TestWebPagesGetArtworkFromTheServer(t *testing.T) {
-	images := imageHost(t)
+	images, hits := imageHost(t)
 	s := artworkStand(t, artworkPanel(t, images.URL), nil)
 	logo := images.URL + "/logos/caracol.png?v=fc21"
 
@@ -137,12 +174,15 @@ func TestWebPagesGetArtworkFromTheServer(t *testing.T) {
 	if header.Get("Access-Control-Allow-Origin") != "*" || !strings.Contains(header.Get("Content-Security-Policy"), "sandbox") || !strings.Contains(header.Get("Cache-Control"), "max-age") {
 		t.Fatalf("logo headers: %v", header)
 	}
-	if status, _, _ := s.getFrom(led(s, logo), pageOrigin, "If-None-Match", `"v1"`); status != http.StatusNotModified {
+	if status, _, _ := s.getFrom(led(s, logo), pageOrigin, "If-None-Match", header.Get("ETag")); status != http.StatusNotModified {
 		t.Fatalf("a logo the browser holds: %d", status)
+	}
+	if status, _, again := s.get(led(s, logo)); status != http.StatusOK || !bytes.Equal(again, pngImage) || hits("/logos/caracol.png") != 1 {
+		t.Fatalf("a logo read before should come from the server's copy: %d, %d reads from its host", status, hits("/logos/caracol.png"))
 	}
 	status, header, body = s.get(led(s, images.URL+"/public/images/d008"))
 	if status != http.StatusOK || header.Get("Content-Type") != "image/png" || !bytes.Equal(body, pngImage) {
-		t.Fatalf("an image sent as a plain file: %d %q", status, header.Get("Content-Type"))
+		t.Fatalf("an image its host calls image/*: %d %q", status, header.Get("Content-Type"))
 	}
 	if status, _, _ := s.get(led(s, images.URL+"/page")); status != http.StatusBadGateway {
 		t.Fatalf("a page is not an image: %d", status)
@@ -153,7 +193,7 @@ func TestWebPagesGetArtworkFromTheServer(t *testing.T) {
 }
 
 func TestArtworkStaysWithItsHostWhenTheServerIsAskedTo(t *testing.T) {
-	images := imageHost(t)
+	images, _ := imageHost(t)
 	s := artworkStand(t, artworkPanel(t, images.URL), func(cfg *config.Config) { cfg.Server.ProxyImages = config.ImagesOff })
 	if icons, _ := s.icons(pageOrigin); !slices.Contains(icons, images.URL+"/logos/caracol.png?v=fc21") {
 		t.Fatalf("icons = %v", icons)
@@ -161,7 +201,7 @@ func TestArtworkStaysWithItsHostWhenTheServerIsAskedTo(t *testing.T) {
 }
 
 func TestEveryPlayerCanGetArtworkFromTheServer(t *testing.T) {
-	images := imageHost(t)
+	images, _ := imageHost(t)
 	s := artworkStand(t, artworkPanel(t, images.URL), func(cfg *config.Config) { cfg.Server.ProxyImages = config.ImagesAll })
 	logo := led(s, images.URL+"/logos/caracol.png?v=fc21")
 	if icons, _ := s.icons(""); !slices.Contains(icons, logo) {
@@ -174,7 +214,8 @@ func TestEveryPlayerCanGetArtworkFromTheServer(t *testing.T) {
 }
 
 func TestDetailsNameTheirArtworkOnTheServerForWebPages(t *testing.T) {
-	images, other := imageHost(t), imageHost(t)
+	images, _ := imageHost(t)
+	other, _ := imageHost(t)
 	panel := artworkPanel(t, images.URL)
 	panel.SetList("get_vod_info", fmt.Sprintf(`{"info":{"plot":"a plot","movie_image":"%s/public/images/d008","backdrop_path":["%s/logos/caracol.png"],"youtube_trailer":"abc","duration_secs":5400},"movie_data":{}}`, other.URL, images.URL))
 	panel.SetList("get_series_categories", `[{"category_id":"1","category_name":"Series Drama"}]`)
@@ -218,6 +259,66 @@ func TestDetailsNameTheirArtworkOnTheServerForWebPages(t *testing.T) {
 	if show.Seasons[0]["cover"] != led(s, images.URL+"/public/images/d008") || show.Info["cover"] != led(s, images.URL+"/logos/caracol.png") ||
 		show.Episodes["1"][0]["info"].(map[string]any)["movie_image"] != led(s, images.URL+"/page") {
 		t.Fatalf("series = %s", body)
+	}
+}
+
+func cutPanel(t *testing.T, icon string) *testkit.Panel {
+	t.Helper()
+	panel := testkit.NewPanel(t)
+	panel.SetList("get_vod_categories", `[{"category_id":"1","category_name":"Drama"}]`)
+	panel.SetList("get_vod_streams", fmt.Sprintf(`[{"name":"Up (2009)","stream_id":"10","category_id":"1","container_extension":"mp4","stream_icon":"%s"}]`, icon))
+	return panel
+}
+
+func TestAnImageItsHostCutsOffIsResumedAndKept(t *testing.T) {
+	image := append(slices.Clone(pngImage), bytes.Repeat([]byte{9}, 100_000)...)
+	host, requests := cuttingHost(t, image, 30_000, true, 0)
+	s := artworkStand(t, cutPanel(t, host.URL+"/public/images/0bb0"), nil)
+
+	status, header, body := s.getFrom(led(s, host.URL+"/public/images/0bb0"), pageOrigin)
+	if status != http.StatusOK || !bytes.Equal(body, image) || header.Get("Content-Type") != "image/png" {
+		t.Fatalf("status %d, %d of %d bytes, %q", status, len(body), len(image), header.Get("Content-Type"))
+	}
+	read := requests.Load()
+	if read < 4 {
+		t.Fatalf("the image came in %d requests: it was not cut", read)
+	}
+	if status, _, body := s.get(led(s, host.URL+"/public/images/0bb0")); status != http.StatusOK || !bytes.Equal(body, image) || requests.Load() != read {
+		t.Fatalf("the kept image: %d, read again from its host: %v", status, requests.Load() != read)
+	}
+}
+
+func TestAnImageKeepsBeingReadWhenItsViewerLeaves(t *testing.T) {
+	image := append(slices.Clone(pngImage), bytes.Repeat([]byte{9}, 100_000)...)
+	host, requests := cuttingHost(t, image, 30_000, true, 100*time.Millisecond)
+	s := artworkStand(t, cutPanel(t, host.URL+"/slow.jpg"), nil)
+
+	impatient := &http.Client{Timeout: 50 * time.Millisecond}
+	if response, err := impatient.Get(led(s, host.URL+"/slow.jpg")); err == nil {
+		response.Body.Close()
+		t.Fatal("the image should take longer than the viewer waits")
+	}
+	// The next viewer joins the reading under way, or finds the image kept.
+	if status, _, body := s.get(led(s, host.URL+"/slow.jpg")); status != http.StatusOK || !bytes.Equal(body, image) {
+		t.Fatalf("status %d, %d bytes", status, len(body))
+	}
+	if read := requests.Load(); read != 4 {
+		t.Fatalf("the image took %d requests from its host, want one reading of 4 pieces", read)
+	}
+}
+
+func TestAnImageThatCannotBeResumedIsRefusedWhole(t *testing.T) {
+	image := append(slices.Clone(pngImage), bytes.Repeat([]byte{9}, 100_000)...)
+	host, requests := cuttingHost(t, image, 30_000, false, 0)
+	s := artworkStand(t, cutPanel(t, host.URL+"/a.jpg"), nil)
+
+	if status, _, body := s.getFrom(led(s, host.URL+"/a.jpg"), pageOrigin); status != http.StatusBadGateway || len(body) > 100 {
+		t.Fatalf("a page should get a clean refusal, not part of an image: %d, %d bytes", status, len(body))
+	}
+	before := requests.Load()
+	s.get(led(s, host.URL+"/a.jpg"))
+	if requests.Load() == before {
+		t.Fatal("nothing of a cut image should be kept")
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engi
 		cfg: cfg, catalog: manager, pool: pool, engine: engine, details: newDetails(cfg.Details, manager, pool),
 		guides: guide.NewStore(pool, guideRefresh), devices: newDevices(), started: time.Now(), store: store, streams: newStreams(),
 	}
-	s.artwork = newArtwork(cfg.Upstream, s.localArtAllowed)
+	s.artwork = newArtwork(cfg.Upstream, filepath.Join(cfg.DataDir, "art"), s.localArtAllowed)
 	return s
 }
 

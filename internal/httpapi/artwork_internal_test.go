@@ -19,11 +19,11 @@ func TestArtworkIsNeverFetchedFromTheServersOwnNetwork(t *testing.T) {
 	t.Cleanup(host.Close)
 	upstream := config.Upstream{ConnectTimeout: time.Second, TLSTimeout: time.Second, HeaderTimeout: time.Second}
 
-	_, err := newArtwork(upstream, func() bool { return false }).client.Get(host.URL + "/a.png")
+	_, err := newArtwork(upstream, t.TempDir(), func() bool { return false }).client.Get(host.URL + "/a.png")
 	if !errors.Is(err, errLocalAddress) {
 		t.Fatalf("a local address should be refused: %v", err)
 	}
-	response, err := newArtwork(upstream, func() bool { return true }).client.Get(host.URL + "/a.png")
+	response, err := newArtwork(upstream, t.TempDir(), func() bool { return true }).client.Get(host.URL + "/a.png")
 	if err != nil {
 		t.Fatalf("a local address should be fetched when a provider is local too: %v", err)
 	}
@@ -67,6 +67,20 @@ func TestCORSWithCredentialsNamesThePageInsteadOfAnySite(t *testing.T) {
 	} {
 		if got := sub.allowed(origin); got != want {
 			t.Errorf("allowed(%q) = %q, want %q", origin, got, want)
+		}
+	}
+}
+
+func TestContentRangeTellsWhereAPieceStarts(t *testing.T) {
+	for value, want := range map[string][3]int64{
+		"bytes 450560-2390513/2390514": {450560, 2390514, 1},
+		"bytes 0-99/*":                 {0, -1, 1},
+		"bytes */1000":                 {0, 0, 0},
+		"":                             {0, 0, 0},
+	} {
+		start, total, ok := contentRange(value)
+		if got := [3]int64{start, total, map[bool]int64{true: 1, false: 0}[ok]}; got != want {
+			t.Errorf("contentRange(%q) = %v, want %v", value, got, want)
 		}
 	}
 }
