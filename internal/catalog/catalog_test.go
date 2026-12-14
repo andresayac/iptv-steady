@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -543,5 +544,92 @@ func TestChannelNamesShowTheTagsOfTheAccountsCarryingThem(t *testing.T) {
 	}
 	if movies := names(catalog.Section(xtream.VOD)); !slices.Equal(movies, []string{"Matrix (1999)"}) {
 		t.Fatalf("movies = %v; tags are for channels only", movies)
+	}
+}
+
+func colombianChannels(account, id string, channels ...string) Source {
+	streams := make([]xtream.Stream, 0, len(channels))
+	for i, name := range channels {
+		streams = append(streams, movie(fmt.Sprintf("%s%d", id, i), name, "1"))
+	}
+	return Source{Account: account, Data: &xtream.Catalog{
+		FetchedAt:  time.Now(),
+		Categories: map[xtream.Kind][]xtream.Category{xtream.Live: {{ID: "1", Name: "Colombia"}}},
+		Streams:    map[xtream.Kind][]xtream.Stream{xtream.Live: streams},
+	}}
+}
+
+func perAccountBuilder(t *testing.T, ids *IDs, tags map[string]string) *Builder {
+	t.Helper()
+	cfg := testkit.Config(t).Catalog
+	cfg.Merge.LivePerAccount = true
+	cfg.ChannelTags = tags
+	builder, err := NewBuilder(cfg, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return builder
+}
+
+func channelNumbers(section *Section) map[string]int64 {
+	numbers := map[string]int64{}
+	for _, title := range section.Titles {
+		numbers[title.Name] = title.ID
+	}
+	return numbers
+}
+
+func TestChannelsSplitByAccountKeepTheirNumbers(t *testing.T) {
+	all := []Source{
+		colombianChannels("first", "10", "Caracol", "Caracol"),
+		colombianChannels("second", "20", "Caracol", "Caracol TV"),
+	}
+	joined, ids := newTestBuilder(t, nil)
+	before := channelNumbers(joined.Build(all).Section(xtream.Live))
+	split := perAccountBuilder(t, ids, map[string]string{"first": "A", "second": "B"})
+
+	section := split.Build(all).Section(xtream.Live)
+
+	if want := []string{"Caracol TV [B]", "Caracol [A]", "Caracol [B]"}; !slices.Equal(names(section), want) {
+		t.Fatalf("channels = %v, want %v", names(section), want)
+	}
+	for _, title := range section.Titles {
+		if title.Name == "Caracol [A]" && len(title.Copies) != 2 {
+			t.Fatalf("%q has %d copies; an account's own feeds should still join", title.Name, len(title.Copies))
+		}
+	}
+	after := channelNumbers(section)
+	if after["Caracol [A]"] != before["Caracol"] || after["Caracol TV [B]"] != before["Caracol TV"] {
+		t.Fatalf("numbers before %v, after %v: the first account and lone channels should keep theirs", before, after)
+	}
+	if fresh := after["Caracol [B]"]; fresh == before["Caracol"] || fresh == before["Caracol TV"] {
+		t.Fatalf("the second account's channel reused number %d", fresh)
+	}
+	if again := channelNumbers(split.Build(all).Section(xtream.Live)); !maps.Equal(again, after) {
+		t.Fatalf("numbers moved on the next build: %v, then %v", after, again)
+	}
+	if alone := channelNumbers(split.Build(all[1:]).Section(xtream.Live)); alone["Caracol [B]"] != after["Caracol [B]"] {
+		t.Fatalf("with the first account gone, the second's channel moved from %d to %d", after["Caracol [B]"], alone["Caracol [B]"])
+	}
+	if back := channelNumbers(joined.Build(all).Section(xtream.Live)); back["Caracol"] != before["Caracol"] {
+		t.Fatalf("joining the channels again gave number %d, want %d", back["Caracol"], before["Caracol"])
+	}
+}
+
+func TestTheAccountWhoseCopyPlayedFirstKeepsTheChannelsNumber(t *testing.T) {
+	all := []Source{colombianChannels("first", "10", "Caracol"), colombianChannels("second", "20", "Caracol Latino")}
+	joined, ids := newTestBuilder(t, nil)
+	number := joined.Build(all).Section(xtream.Live).Titles[0].ID
+	split := perAccountBuilder(t, ids, map[string]string{"first": "A", "second": "B", "newcomer": "N"})
+
+	after := channelNumbers(split.Build(all).Section(xtream.Live))
+
+	if after["Caracol Latino [B]"] != number {
+		t.Fatalf("numbers %v: the better copy, from the second account, played first and should keep %d", after, number)
+	}
+	withNewcomer := append([]Source{colombianChannels("newcomer", "30", "Caracol Latino")}, all...)
+	later := channelNumbers(split.Build(withNewcomer).Section(xtream.Live))
+	if later["Caracol Latino [B]"] != number || later["Caracol Latino [N]"] == number {
+		t.Fatalf("numbers %v: a new account took number %d from the channel that holds it", later, number)
 	}
 }

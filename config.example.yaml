@@ -133,6 +133,10 @@ catalog:
     vod: true
     series: true
     live: true
+    # true joins a channel's feeds only within one account: each account lists its own channel, and a failing feed
+    # moves to another feed of that account, never to another provider. The account whose copy played first keeps
+    # the joined channel's number; the other accounts' channels get new ones.
+    live_per_account: false
 
   # Patterns are case-insensitive and match text without accents.
   filters:

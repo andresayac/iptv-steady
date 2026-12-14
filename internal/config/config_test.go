@@ -137,3 +137,14 @@ func TestChannelTagsMustNameAnAccount(t *testing.T) {
 		t.Fatalf("a tag for a known account was refused: %v", err)
 	}
 }
+
+func TestChannelsSplitByAccountOnlyWhenChannelsJoin(t *testing.T) {
+	cfg := &Config{Catalog: Catalog{Merge: Merge{LivePerAccount: true}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "live_per_account needs catalog.merge.live") {
+		t.Fatalf("error should explain that live_per_account needs live: %v", err)
+	}
+	cfg.Catalog.Merge.Live = true
+	if err := cfg.Validate(); err != nil && strings.Contains(err.Error(), "live_per_account") {
+		t.Fatalf("live_per_account with live was refused: %v", err)
+	}
+}

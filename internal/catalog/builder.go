@@ -3,6 +3,7 @@ package catalog
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -232,10 +233,25 @@ func (b *Builder) identity(kind xtream.Kind, r *row, category string) string {
 	switch {
 	case !b.merges(kind):
 		return fmt.Sprintf("%s|%s|%s", kind, r.account, r.id)
+	case kind == xtream.Live && b.cfg.Merge.LivePerAccount:
+		// "@" keeps these keys apart from joined channels' keys, whose category may contain "|".
+		return fmt.Sprintf("%s@%s|%s|%s", kind, r.account, category, r.key)
 	case kind == xtream.Live:
-		return fmt.Sprintf("%s|%s|%s", kind, category, r.key)
+		return joinedChannel(category, r.key)
 	}
 	return fmt.Sprintf("%s|%s|%d", kind, r.key, r.year)
+}
+
+func joinedChannel(category, key string) string {
+	return fmt.Sprintf("%s|%s|%s", xtream.Live, category, key)
+}
+
+// playsBefore orders a title's copies: the best score first, then the order of accounts.
+func playsBefore(x, y *row) int {
+	if order := cmp.Compare(y.score, x.score); order != 0 {
+		return order
+	}
+	return cmp.Compare(x.priority, y.priority)
 }
 
 // group processes keys in sorted order so assigned IDs never depend on map iteration.
@@ -270,7 +286,47 @@ func (b *Builder) group(kind xtream.Kind, rows []*row, stats *Stats) []group {
 		groups = append(groups, g)
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].keys[0] < groups[j].keys[0] })
+	if kind == xtream.Live && b.merges(kind) && b.cfg.Merge.LivePerAccount {
+		b.inherit(groups)
+	}
 	return groups
+}
+
+// inherit lets channels split by account keep the number of the channel that joined them. The account whose copy
+// played first takes it, unless a channel of another account already holds it; the rest get new numbers. Only
+// channels seen for the first time inherit, so the numbers settle after one build and survive accounts coming and going.
+func (b *Builder) inherit(groups []group) {
+	held := map[int64]bool{}
+	fresh := make([]bool, len(groups))
+	for i, g := range groups {
+		fresh[i] = true
+		for _, key := range g.keys {
+			if id, found := b.ids.Lookup(key); found {
+				held[id] = true
+				fresh[i] = false
+			}
+		}
+	}
+	heirs := map[string]int{}
+	leads := make([]*row, len(groups))
+	for i, g := range groups {
+		if !fresh[i] {
+			continue
+		}
+		leads[i] = slices.MinFunc(g.rows, playsBefore)
+		for _, r := range g.rows {
+			joined := joinedChannel(r.categoryOrigin, r.key)
+			if id, found := b.ids.Lookup(joined); !found || held[id] {
+				continue
+			}
+			if heir, found := heirs[joined]; !found || playsBefore(leads[i], leads[heir]) < 0 {
+				heirs[joined] = i
+			}
+		}
+	}
+	for _, joined := range slices.Sorted(maps.Keys(heirs)) {
+		groups[heirs[joined]].keys = append(groups[heirs[joined]].keys, joined)
+	}
 }
 
 func commonYear(rows []*row) int {
@@ -296,12 +352,7 @@ func fill(target *string, value xtream.Text) {
 }
 
 func (b *Builder) title(kind xtream.Kind, g group, used map[int64]bool, categories map[string]*categoryTally, stats *Stats) *Title {
-	slices.SortStableFunc(g.rows, func(x, y *row) int {
-		if order := cmp.Compare(y.score, x.score); order != 0 {
-			return order
-		}
-		return cmp.Compare(x.priority, y.priority)
-	})
+	slices.SortStableFunc(g.rows, playsBefore)
 	year := commonYear(g.rows)
 	t := &Title{ID: b.ids.GroupID(g.keys, used), Year: year, Name: b.displayName(kind, g.rows[0], year)}
 	accounts := map[string]bool{}

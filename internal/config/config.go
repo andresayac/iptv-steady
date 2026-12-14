@@ -156,6 +156,8 @@ type Merge struct {
 	VOD    bool `yaml:"vod"`
 	Series bool `yaml:"series"`
 	Live   bool `yaml:"live"`
+	// LivePerAccount joins a channel's feeds only within one account, so each account shows its own channel.
+	LivePerAccount bool `yaml:"live_per_account"`
 }
 
 type Filters struct {
@@ -308,6 +310,7 @@ func (c *Config) Validate() error {
 	for section := range c.Catalog.Categories.Sections {
 		p.require(slices.Contains(knownSections, section), "catalog.categories.sections has an unknown section %q", section)
 	}
+	p.require(c.Catalog.Merge.Live || !c.Catalog.Merge.LivePerAccount, "catalog.merge.live_per_account needs catalog.merge.live")
 	for account, tag := range c.Catalog.ChannelTags {
 		p.require(seen[account], "catalog.channel_tags names an unknown account %q", account)
 		p.require(strings.TrimSpace(tag) != "", "catalog.channel_tags gives account %q an empty tag", account)

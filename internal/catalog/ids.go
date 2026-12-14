@@ -85,6 +85,14 @@ func (s *IDs) Resolve(id int64) int64 {
 	return id
 }
 
+// Lookup returns the number a key holds, without assigning one.
+func (s *IDs) Lookup(key string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, found := s.Keys[key]
+	return id, found
+}
+
 // GroupID returns the ID for a group of keys. An ID absorbed into another stays as an alias so old favorites still resolve.
 func (s *IDs) GroupID(keys []string, used map[int64]bool) int64 {
 	s.mu.Lock()

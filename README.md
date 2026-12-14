@@ -213,7 +213,7 @@ Put a reverse proxy in front for HTTPS, set `PUBLIC_URL` and bind `LISTEN` to lo
 | `upstream` | Timeouts, account polling, circuit breaker |
 | `catalog.filters` | What to hide. Adult content is blocked by default |
 | `catalog.original_names` | Keep names and categories as providers send them |
-| `catalog.merge` | Which sections join the copies of a title into one entry |
+| `catalog.merge` | Which sections join the copies of a title into one entry, and whether channels join across accounts |
 | `catalog.identity` | How titles are recognized as the same |
 | `catalog.categories` | Category names, joining and order, shared or per section |
 | `catalog.copy_traits` | Which copy of a title plays first, and labels such as `[CAM]` |
@@ -242,7 +242,7 @@ With `original_names`, titles keep the name of their best copy and categories ke
 
 With merging off, each entry has a single copy, so playback can resume on the same account but not continue on another one. Lists also get longer: one deployment went from 38,188 movies to 111,025 entries.
 
-Switching `original_names` keeps every movie and series number; a few channels may get new ones, because channels only join within identically named categories. Switching `merge` gives every title in that section a new number, and players lose their favorites and resume points for it.
+Switching `original_names` keeps every movie and series number; a few channels may get new ones, because channels only join within identically named categories. Switching `merge` gives every title in that section a new number, and players lose their favorites and resume points for it. `merge.live_per_account` is gentler: when channels split by account, the account whose copy played first keeps each channel's number, so only the other accounts' channels get new ones.
 
 A single account works with any of these. With merging on, the duplicates inside that account still join.
 
@@ -309,6 +309,14 @@ catalog:
   channel_tags:
     provider-one: P1
     provider-two: P2
+```
+
+**Keep each provider's channels apart.** A channel then joins only the feeds of one account, so each account lists its own: `Caracol [P1]` and `Caracol [P2]` with the tags above. When a feed fails, playback moves to another feed of the same account, never to another provider. The account whose copy played first keeps each channel's number and favorites; the other accounts' channels get new numbers:
+
+```yaml
+catalog:
+  merge:
+    live_per_account: true
 ```
 
 **Hide countries or topics you never watch.** Titles that only appear in those categories go with them. For providers that write codes such as `UK | News`, use a pattern like `'^uk\s*\|'`:
