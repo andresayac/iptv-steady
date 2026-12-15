@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -105,27 +104,79 @@ func TestFilmsAndSeriesAreLookedUpInTurnNewestFirst(t *testing.T) {
 	}
 }
 
-func TestSeasonsListedAsSeriesJoinOnlyTheSameSeasonByTMDB(t *testing.T) {
-	builder, _ := newTestBuilder(t, nil)
-	season := func(id, name, year string) xtream.Stream {
-		return xtream.Stream{SeriesID: xtream.Text(id), Name: xtream.Text(name), Year: xtream.Text(year), CategoryID: "1"}
-	}
-	catalog := func(streams ...xtream.Stream) *xtream.Catalog {
-		return &xtream.Catalog{FetchedAt: time.Now(), Categories: map[xtream.Kind][]xtream.Category{xtream.Series: {{ID: "1", Name: "Drama"}}}, Streams: map[xtream.Kind][]xtream.Stream{xtream.Series: streams}}
-	}
-	builder.SetTMDB(knownTMDB{given: map[string]tmdb.Ref{"tv|a|1": "tv:69740", "tv|a|2": "tv:69740", "tv|b|9": "tv:69740"}})
+func seasonCatalog(streams ...xtream.Stream) *xtream.Catalog {
+	return &xtream.Catalog{FetchedAt: time.Now(), Categories: map[xtream.Kind][]xtream.Category{xtream.Series: {{ID: "1", Name: "Drama"}}}, Streams: map[xtream.Kind][]xtream.Stream{xtream.Series: streams}}
+}
 
+func show(id, name, year string) xtream.Stream {
+	return xtream.Stream{SeriesID: xtream.Text(id), Name: xtream.Text(name), Year: xtream.Text(year), CategoryID: "1"}
+}
+
+func seriesByName(section *Section) map[string][]*Title {
+	byName := map[string][]*Title{}
+	for _, title := range section.Titles {
+		byName[title.Name] = append(byName[title.Name], title)
+	}
+	return byName
+}
+
+func TestSeasonsListedAsSeriesJoinTheirSeries(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
 	section := builder.Build([]Source{
-		{Account: "a", Data: catalog(season("1", "Ozark T1", "2017"), season("2", "Ozark T2", "2018"))},
-		{Account: "b", Data: catalog(season("9", "Ozark Temporada 1", "2017"))},
+		// This provider dates each season by its own year.
+		{Account: "a", Data: seasonCatalog(
+			show("1", "Supernatural T1", "2005"), show("2", "Supernatural T15", "2019"),
+			show("3", "Doctor Who T1", "2006"), show("4", "Doctor Who T2", "2006"), show("5", "Doctor Who T2", "2024"),
+			show("6", "Charmed T3", "2001"), show("7", "Blacklist T1", "2013"), show("8", "Takki Temp.2", "2021"),
+		)},
+		// This one dates them by the series' first.
+		{Account: "b", Data: seasonCatalog(
+			show("1", "Supernatural", "2005"), show("2", "Charmed", "1998"), show("3", "Charmed", "2018"),
+			show("4", "Blacklist TEMPORADA 9", "2013"), show("5", "Takki - T1", "2020"),
+		)},
 	}).Section(xtream.Series)
 
-	if len(section.Titles) != 2 {
-		t.Fatalf("series = %v, want the first season's two copies joined and the second season apart", names(section))
-	}
-	for _, title := range section.Titles {
-		if title.TMDB != "69740" || len(title.Copies) != map[bool]int{true: 2, false: 1}[strings.Contains(title.Name, "T1")] {
-			t.Fatalf("%q has %d copies and TMDB id %q", title.Name, len(title.Copies), title.TMDB)
+	byName := seriesByName(section)
+	copies := func(name string) []Copy {
+		if len(byName[name]) != 1 {
+			t.Fatalf("series = %v, want one %q", names(section), name)
 		}
+		return byName[name][0].Copies
+	}
+	if got := copies("Supernatural (2005)"); len(got) != 3 || !slices.ContainsFunc(got, func(c Copy) bool { return c.ID == "2" && c.Season == 15 }) {
+		t.Fatalf("Supernatural joined %+v, want its two seasons and the whole series, each copy with its season", got)
+	}
+	if len(copies("Doctor Who (2006)")) != 2 || len(copies("Doctor Who (2024)")) != 1 {
+		t.Fatal("an account listing a season twice held one series")
+	}
+	if len(copies("Charmed (1998)")) != 2 || len(copies("Charmed (2018)")) != 1 {
+		t.Fatal("a season joined the series of its name that started later")
+	}
+	if len(copies("Blacklist (2013)")) != 2 || len(copies("Takki (2020)")) != 2 {
+		t.Fatalf("seasons dated by the series' first year were not joined: %v", names(section))
+	}
+	if len(section.Titles) != 7 || section.Stats.SeasonMerges != 6 {
+		t.Fatalf("%d series and %d joins of seasons, want 7 and 6: %v", len(section.Titles), section.Stats.SeasonMerges, names(section))
+	}
+}
+
+func TestSeasonsListedAsSeriesJoinTheirSeriesByTMDB(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+	builder.SetTMDB(knownTMDB{given: map[string]tmdb.Ref{"tv|a|1": "tv:71446", "tv|b|9": "tv:71446"}})
+
+	section := builder.Build([]Source{
+		{Account: "a", Data: seasonCatalog(show("1", "Money Heist T5", "2021"), show("2", "Unknown Show T3", "2012"), show("3", "Unknown Show T1", "2010"))},
+		{Account: "b", Data: seasonCatalog(show("9", "La casa de papel", "2017"))},
+	}).Section(xtream.Series)
+
+	byName := seriesByName(section)
+	if heist := byName["La casa de papel (2017)"]; len(heist) != 1 || len(heist[0].Copies) != 2 || heist[0].TMDB != "71446" {
+		t.Fatalf("series = %v, want a season named in another language joined with its series by its TMDB id", names(section))
+	}
+	if len(byName["Unknown Show (2010)"]) != 1 {
+		t.Fatalf("series = %v, want the seasons of Unknown Show joined and dated by the first", names(section))
+	}
+	if want := section.wants; len(want) != 1 || !slices.Equal(want[0].Names, []string{"Unknown Show T1"}) || want[0].Year != 2010 || len(want[0].Keys) != 2 {
+		t.Fatalf("titles to look up = %+v, want Unknown Show by its first season's name and year, under both keys", want)
 	}
 }

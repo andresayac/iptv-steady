@@ -88,22 +88,24 @@ type asset struct {
 type Panel struct {
 	server *httptest.Server
 
-	mu       sync.Mutex
-	assets   map[string]*asset
-	lists    map[string]string
-	series   map[string]string
-	guide    string
-	limit    int
-	active   int
-	lag      time.Duration
-	requests []Request
-	broken   bool
-	expired  bool
-	inUse    int
+	mu     sync.Mutex
+	assets map[string]*asset
+	lists  map[string]string
+	series map[string]string
+	// seriesAsked counts get_series_info requests by series id.
+	seriesAsked map[string]int
+	guide       string
+	limit       int
+	active      int
+	lag         time.Duration
+	requests    []Request
+	broken      bool
+	expired     bool
+	inUse       int
 }
 
 func NewPanel(t testing.TB) *Panel {
-	p := &Panel{assets: map[string]*asset{}, lists: map[string]string{}, series: map[string]string{}}
+	p := &Panel{assets: map[string]*asset{}, lists: map[string]string{}, series: map[string]string{}, seriesAsked: map[string]int{}}
 	p.server = httptest.NewServer(p)
 	t.Cleanup(p.Close)
 	return p
@@ -235,6 +237,13 @@ func (p *Panel) SetSeries(id, body string) {
 	p.series[id] = body
 }
 
+// SeriesAsked counts the times a series' details were asked for.
+func (p *Panel) SeriesAsked(id string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.seriesAsked[id]
+}
+
 // SetGuide makes xmltv.php answer 200 with this body, as real panels do even when it is an error
 // page. Without a guide it answers 404.
 func (p *Panel) SetGuide(body string) {
@@ -364,6 +373,9 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request) {
 	broken, expired, inUse, action := p.broken, p.expired, p.inUse, r.URL.Query().Get("action")
 	list, listed := p.lists[action]
 	series := p.series[r.URL.Query().Get("series_id")]
+	if action == "get_series_info" {
+		p.seriesAsked[r.URL.Query().Get("series_id")]++
+	}
 	p.mu.Unlock()
 	switch {
 	case broken:

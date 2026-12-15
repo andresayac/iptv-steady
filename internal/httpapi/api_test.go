@@ -525,6 +525,48 @@ func TestSeriesMergesSeasonsAndEpisodesFailOver(t *testing.T) {
 	}
 }
 
+func TestSeasonsListedAsSeriesShowAsOneSeries(t *testing.T) {
+	// One provider lists each season as a series, and gives the whole series for each.
+	whole := testkit.NewPanel(t)
+	whole.SetList("get_series_categories", `[{"category_id":"1","category_name":"Series Drama"}]`)
+	whole.SetList("get_series", `[{"name":"Ozark T1","year":"2017","series_id":"1","category_id":"1"},{"name":"Ozark T2","year":"2018","series_id":"2","category_id":"1"},{"name":"Ozark T3","year":"2020","series_id":"3","category_id":"1"}]`)
+	for _, series := range []string{"1", "2", "3"} {
+		whole.SetSeries(series, `{"seasons":[],"info":{},"episodes":{"1":[{"id":"11","episode_num":1,"season":1}],"2":[{"id":"21","episode_num":1,"season":2}],"3":[{"id":"31","episode_num":1,"season":3}]}}`)
+	}
+	// Another gives each season's episodes alone, numbered as the first season.
+	alone := testkit.NewPanel(t)
+	alone.SetList("get_series_categories", `[{"category_id":"1","category_name":"Series Drama"}]`)
+	alone.SetList("get_series", `[{"name":"Ozark Temporada 1","year":"2017","series_id":"7","category_id":"1"},{"name":"Ozark Temporada 2","year":"2017","series_id":"8","category_id":"1"}]`)
+	alone.SetSeries("7", `{"seasons":[{"season_number":1,"name":"Temporada 1"}],"info":{},"episodes":{"1":[{"id":"71","episode_num":1,"season":1},{"id":"72","episode_num":2,"season":1}]}}`)
+	alone.SetSeries("8", `{"seasons":[{"season_number":1,"name":"Temporada 2"}],"info":{},"episodes":{"1":[{"id":"81","episode_num":1,"season":1}]}}`)
+	s := newStand(t, whole, alone)
+	s.sync()
+	series := s.rows("get_series")
+	if len(series) != 1 || series[0]["name"] != "Ozark (2017)" {
+		t.Fatalf("series = %v, want one Ozark (2017)", series)
+	}
+
+	_, _, body := s.get(s.api("get_series_info", "series_id", id(series[0]["series_id"])))
+
+	var details struct {
+		Seasons  []map[string]any            `json:"seasons"`
+		Episodes map[string][]map[string]any `json:"episodes"`
+	}
+	if err := json.Unmarshal(body, &details); err != nil {
+		t.Fatal(err)
+	}
+	if len(details.Episodes["1"]) != 2 || len(details.Episodes["2"]) != 1 || len(details.Episodes["3"]) != 1 || len(details.Seasons) != 3 {
+		t.Fatalf("seasons = %v, episodes = %v; want 2, 1 and 1 episodes in seasons 1 to 3", details.Seasons, details.Episodes)
+	}
+	if name := details.Seasons[1]["name"]; name != "Temporada 2" {
+		t.Fatalf("the second season is named %v, want the name its copy gave", name)
+	}
+	asked := whole.SeriesAsked("1") + whole.SeriesAsked("2") + whole.SeriesAsked("3")
+	if asked != 1 || alone.SeriesAsked("7") != 1 || alone.SeriesAsked("8") != 1 {
+		t.Fatalf("the copies of a provider giving the whole series were asked %d times, want once", asked)
+	}
+}
+
 func TestEpisodeNumbersHandedOutBetweenSyncsSurviveARestart(t *testing.T) {
 	panel := testkit.NewPanel(t)
 	panel.SetList("get_series_categories", `[{"category_id":"1","category_name":"Series Drama"}]`)

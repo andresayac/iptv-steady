@@ -606,6 +606,32 @@ func TestIDsArePersisted(t *testing.T) {
 	}
 }
 
+func TestEpisodesKeepTheirNumbersWhenTheirSeriesMerges(t *testing.T) {
+	ids, err := LoadIDs(filepath.Join(t.TempDir(), "ids.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := ids.GroupID([]string{"series|ozark t1|2017"}, map[int64]bool{})
+	second := ids.GroupID([]string{"series|ozark t2|2018"}, map[int64]bool{})
+	watched := ids.AssignEpisode(second, 2, 3)
+
+	merged := ids.GroupID([]string{"series|ozark t1|2017", "series|ozark t2|2018"}, map[int64]bool{})
+	formers := ids.Formers(merged)
+
+	if merged != first || !slices.Equal(formers, []int64{second}) {
+		t.Fatalf("merged into %d with formers %v, want %d with [%d]", merged, formers, first, second)
+	}
+	if episode := ids.AssignEpisodeOf(merged, formers, 2, 3); episode != watched {
+		t.Fatalf("an episode watched before its series merged has number %d, want %d", episode, watched)
+	}
+	if series, _ := ids.EpisodeSeries(watched); series != merged {
+		t.Fatalf("the episode belongs to series %d, want %d", series, merged)
+	}
+	if ids.AssignEpisodeOf(merged, formers, 2, 4) == watched {
+		t.Fatal("another episode took the number of a watched one")
+	}
+}
+
 func TestSlimListsOmitHeavyFields(t *testing.T) {
 	builder, _ := newTestBuilder(t, nil)
 	stream := movie("10", "Up (2009)", "1")

@@ -163,11 +163,13 @@ type row struct {
 	// guide is the guide id a rule gives the channel, when guided.
 	guide  string
 	guided bool
-	// tmdb is the TMDB title the copy is; given is set when its provider said so. season is the season a series' copy
-	// holds alone, as providers that list each season as a series name it: "Ozark T2".
-	tmdb   tmdb.Ref
-	given  bool
+	// tmdb is the TMDB title the copy is; given is set when its provider said so.
+	tmdb  tmdb.Ref
+	given bool
+	// season is the season a provider that lists each season of a series as a series names the copy by, as in
+	// "Ozark T2", and show is the key of the series' name without it. Such a copy may hold the whole series.
 	season int
+	show   string
 }
 
 type group struct {
@@ -383,10 +385,14 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 		}
 	}
 	r.poster = b.names.posterKey(stream.Artwork(kind))
-	if kind != xtream.Live && b.tmdb != nil {
-		if kind == xtream.Series {
-			_, r.season = tmdb.Season(name)
+	if kind == xtream.Series {
+		if series, season := tmdb.Season(name); season > 0 {
+			if show, _, _ := b.names.parse(series, "", ""); show != "" {
+				r.season, r.show = season, show
+			}
 		}
+	}
+	if kind != xtream.Live && b.tmdb != nil {
 		r.tmdb = b.tmdb.Given(tmdbKind(kind), account, id)
 		r.given = r.tmdb != ""
 		if !r.given && r.key != unnamed {
@@ -473,6 +479,9 @@ func (b *Builder) group(kind xtream.Kind, rows []*row, stats *Stats) []group {
 		linkEqualKeys(rows, links, func(r *row) string { return b.identity(kind, r, r.categoryKey) })
 	default:
 		linkByTitle(rows, links, identity.YearTolerance)
+		if kind == xtream.Series {
+			stats.SeasonMerges = linkSeasons(rows, links)
+		}
 		stats.PosterMerges = linkByPoster(rows, links, identity.PosterMaxTitles, identity.YearTolerance)
 		stats.TMDBMerges = linkByTMDB(rows, links, identity.YearTolerance)
 	}
@@ -560,12 +569,22 @@ func (b *Builder) inherit(groups []group) {
 	}
 }
 
+// commonYear is the year most of a title's copies have. A copy of one season of a series counts only when no copy of the
+// whole series has a year, and then the earliest year counts: a provider dates such copies by their seasons.
 func commonYear(rows []*row) int {
 	votes := map[int]int{}
+	earliest := 0
 	for _, r := range rows {
-		if r.year != 0 {
+		switch {
+		case r.year == 0:
+		case r.season == 0:
 			votes[r.year]++
+		case earliest == 0 || r.year < earliest:
+			earliest = r.year
 		}
+	}
+	if len(votes) == 0 {
+		return earliest
 	}
 	year, best := 0, 0
 	for candidate, count := range votes {
@@ -585,7 +604,7 @@ func fill(target *string, value xtream.Text) {
 func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[string]*categoryTally, tags map[string]string, stats *Stats) *Title {
 	slices.SortStableFunc(g.rows, playsBefore)
 	year := commonYear(g.rows)
-	t := &Title{ID: id, Year: year, Name: b.displayName(kind, g.rows[0], year)}
+	t := &Title{ID: id, Year: year, Name: b.displayName(kind, g.rows, year)}
 	accounts := map[string]bool{}
 	listed := map[string]bool{}
 	var earliest int64
@@ -602,7 +621,7 @@ func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[stri
 			}
 			category = categories[r.categoryKey].id
 		}
-		t.Copies = append(t.Copies, Copy{Account: r.account, ID: r.id, Extension: string(r.stream.Extension), Score: r.score, Category: category})
+		t.Copies = append(t.Copies, Copy{Account: r.account, ID: r.id, Extension: string(r.stream.Extension), Score: r.score, Category: category, Season: r.season})
 		accounts[r.account] = true
 	}
 	if earliest > 0 {
@@ -707,15 +726,21 @@ func commonRef(rows []*row) tmdb.Ref {
 	return ""
 }
 
-// tmdbWant is how to look a title up: by the names its copies show, and under the keys of their names.
+// tmdbWant is how to look a title up: by the names its copies show, and under the keys of their names. A series joined
+// from copies of its seasons is looked up by the name of a copy of the whole series, or of its earliest season, whose
+// year is the title's.
 func (b *Builder) tmdbWant(kind xtream.Kind, rows []*row, year int) *tmdb.Want {
 	want := &tmdb.Want{Kind: tmdbKind(kind), Year: year}
+	named := namingRows(rows)
 	for _, r := range rows {
 		if strings.HasPrefix(r.key, "#") {
 			continue
 		}
 		if key := (tmdb.Key{Name: r.key, Year: r.year}); !slices.Contains(want.Keys, key) {
 			want.Keys = append(want.Keys, key)
+		}
+		if !named(r) {
+			continue
 		}
 		if name := b.names.display(r.name, r.year); name != "" && !slices.Contains(want.Names, name) {
 			want.Names = append(want.Names, name)
@@ -725,6 +750,28 @@ func (b *Builder) tmdbWant(kind xtream.Kind, rows []*row, year int) *tmdb.Want {
 		return nil
 	}
 	return want
+}
+
+// namingRows tells the copies whose names a title is looked up by: those of the whole series when a title joins copies
+// of its seasons and of the whole series, else those of the earliest season.
+func namingRows(rows []*row) func(*row) bool {
+	if !slices.ContainsFunc(rows, func(r *row) bool { return r.season > 0 }) {
+		return func(*row) bool { return true }
+	}
+	if slices.ContainsFunc(rows, func(r *row) bool { return r.season == 0 }) {
+		return func(r *row) bool { return r.season == 0 }
+	}
+	earliest := slices.MinFunc(rows, func(x, y *row) int {
+		return cmp.Or(cmp.Compare(undated(x), undated(y)), cmp.Compare(x.year, y.year), cmp.Compare(x.season, y.season))
+	})
+	return func(r *row) bool { return r.year == earliest.year && r.season == earliest.season }
+}
+
+func undated(r *row) int {
+	if r.year == 0 {
+		return 1
+	}
+	return 0
 }
 
 // avoidArtwork takes a title's artwork from a copy that has it elsewhere when the copy that plays first has it on a host to
@@ -768,11 +815,22 @@ func fillMetadata(t *Title, kind xtream.Kind, s *xtream.Stream) {
 	}
 }
 
-func (b *Builder) displayName(kind xtream.Kind, best *row, year int) string {
+// displayName is the name of the copy that plays first, tidied. A series joined from copies of its seasons is named
+// after a copy of the whole series, or without the season.
+func (b *Builder) displayName(kind xtream.Kind, rows []*row, year int) string {
+	best := rows[0]
 	if kind == xtream.Live || b.cfg.OriginalNames {
 		return best.name
 	}
-	name := b.names.display(best.name, year)
+	shown := best.name
+	if best.season > 0 && b.merges(kind) {
+		if i := slices.IndexFunc(rows, func(r *row) bool { return r.season == 0 }); i >= 0 {
+			shown = rows[i].name
+		} else {
+			shown, _ = tmdb.Season(best.name)
+		}
+	}
+	name := b.names.display(shown, year)
 	if year > 0 {
 		name = fmt.Sprintf("%s (%d)", name, year)
 	}

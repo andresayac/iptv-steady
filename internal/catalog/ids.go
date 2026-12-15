@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -61,10 +62,29 @@ func (s *IDs) assignLocked(key string) int64 {
 
 // AssignEpisode numbers an episode when a player opens its series, which happens between syncs.
 func (s *IDs) AssignEpisode(series int64, season, episode int) int64 {
+	return s.AssignEpisodeOf(series, nil, season, episode)
+}
+
+func episodeKey(series int64, season, episode int) string {
+	return fmt.Sprintf("episode|%d|%d|%d", series, season, episode)
+}
+
+// AssignEpisodeOf numbers an episode of a series that titles merged into, formers. An episode new to the series keeps
+// the number it had in the first of them that numbered it, so that players keep where they stopped watching it.
+func (s *IDs) AssignEpisodeOf(series int64, formers []int64, season, episode int) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := fmt.Sprintf("episode|%d|%d|%d", series, season, episode)
+	key := episodeKey(series, season, episode)
 	_, known := s.Keys[key]
+	if !known {
+		for _, former := range formers {
+			if id, found := s.Keys[episodeKey(former, season, episode)]; found {
+				s.Keys[key] = id
+				s.dirty = true
+				break
+			}
+		}
+	}
 	id := s.assignLocked(key)
 	if s.Episodes[id] != series {
 		s.Episodes[id] = series
@@ -92,6 +112,10 @@ func (s *IDs) EpisodeSeries(id int64) (int64, bool) {
 func (s *IDs) Resolve(id int64) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.resolveLocked(id)
+}
+
+func (s *IDs) resolveLocked(id int64) int64 {
 	for range len(s.Aliases) {
 		next, found := s.Aliases[id]
 		if !found {
@@ -100,6 +124,20 @@ func (s *IDs) Resolve(id int64) int64 {
 		id = next
 	}
 	return id
+}
+
+// Formers are the numbers of the titles merged into a title, which players may still hold, lowest first.
+func (s *IDs) Formers(id int64) []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var formers []int64
+	for former := range s.Aliases {
+		if s.resolveLocked(former) == id {
+			formers = append(formers, former)
+		}
+	}
+	slices.Sort(formers)
+	return formers
 }
 
 // Lookup returns the number a key holds, without assigning one.

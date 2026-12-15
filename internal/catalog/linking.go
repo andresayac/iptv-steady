@@ -32,7 +32,8 @@ func newLinks(rows []*row, tolerance int, dated bool) *links {
 	entries := make([]accountYear, len(rows))
 	for i, r := range rows {
 		l.parent[i] = i
-		if !dated {
+		// A copy of one season is dated by the season, or by the series' first: its year bounds no join.
+		if !dated || r.season > 0 {
 			continue
 		}
 		l.first[i], l.last[i] = r.year, r.year
@@ -161,39 +162,143 @@ func linkByPoster(rows []*row, links *links, maxTitles, tolerance int) int {
 		if len(titles) > maxTitles {
 			continue
 		}
-		merges += linkNearYears(rows, links, indexes, tolerance)
+		merges += linkNearYears(rows, links, indexes, tolerance, rowYear)
 	}
 	return merges
 }
 
-// linkByTMDB joins rows that are one TMDB title, such as a film each provider names in another language. A copy of one
-// season of a series joins only copies of that season, or episodes of different seasons would play in its place. Years
-// still keep rows apart, against a wrong id.
-func linkByTMDB(rows []*row, links *links, tolerance int) int {
-	type title struct {
-		ref    tmdb.Ref
-		season int
+func rowYear(r *row) int { return r.year }
+
+// seriesYear is the year a copy dates its series by, 0 for a copy of one season, which may be dated by the season.
+func seriesYear(r *row) int {
+	if r.season > 0 {
+		return 0
 	}
-	byRef := map[title][]int{}
+	return r.year
+}
+
+// linkSeasons joins the copies of a series that providers list one season at a time, as "Ozark T1" and "Ozark T2", with
+// each other and with the series listed whole under its name. A copy's season and year give the years its series may
+// have started in, as a provider dates such a copy by its season or by the series' first. Copies of one name join while
+// those years overlap and no account lists a season twice, so "Doctor Who T2" of 2006 and of 2024 stay two series.
+// Copies so joined join the whole series of their name that started in their years, when there is just one.
+func linkSeasons(rows []*row, links *links) int {
+	byShow := map[string][]int{}
 	for i, r := range rows {
-		if r.tmdb != "" {
-			byRef[title{r.tmdb, r.season}] = append(byRef[title{r.tmdb, r.season}], i)
+		if r.season > 0 {
+			byShow[r.show] = append(byShow[r.show], i)
+		}
+	}
+	if len(byShow) == 0 {
+		return 0
+	}
+	whole := map[string][]int{}
+	for i, r := range rows {
+		if r.season == 0 && byShow[r.key] != nil {
+			whole[r.key] = append(whole[r.key], i)
 		}
 	}
 	merges := 0
-	keys := slices.SortedFunc(maps.Keys(byRef), func(x, y title) int {
-		return cmp.Or(cmp.Compare(x.ref, y.ref), cmp.Compare(x.season, y.season))
+	join := func(a, b int) {
+		if links.find(a) != links.find(b) && links.join(a, b) {
+			merges++
+		}
+	}
+	for _, show := range slices.Sorted(maps.Keys(byShow)) {
+		for _, part := range seasonParts(rows, byShow[show]) {
+			for _, i := range part.indexes[1:] {
+				join(part.indexes[0], i)
+			}
+			if anchor, found := part.wholeSeries(rows, whole[show], links); found {
+				join(anchor, part.indexes[0])
+			}
+		}
+	}
+	return merges
+}
+
+// seasonPart is copies of seasons of one series: the years it may have started in, from and to, or any when to is 0,
+// and the seasons each account lists.
+type seasonPart struct {
+	indexes  []int
+	from, to int
+	held     map[accountSeason]bool
+}
+
+type accountSeason struct {
+	account string
+	season  int
+}
+
+// seasonParts splits the copies of seasons of one name into series, taking the copies in order of their years.
+func seasonParts(rows []*row, indexes []int) []*seasonPart {
+	slices.SortFunc(indexes, func(x, y int) int {
+		return cmp.Or(cmp.Compare(rows[x].year, rows[y].year), cmp.Compare(rows[x].season, rows[y].season), cmp.Compare(x, y))
 	})
-	for _, key := range keys {
-		merges += linkNearYears(rows, links, byRef[key], tolerance)
+	var parts []*seasonPart
+	for _, i := range indexes {
+		r := rows[i]
+		from, to := tmdb.SeasonYears(r.year, r.season)
+		held := accountSeason{r.account, r.season}
+		at := slices.IndexFunc(parts, func(p *seasonPart) bool {
+			return !p.held[held] && (p.to == 0 || to == 0 || max(p.from, from) <= min(p.to, to))
+		})
+		if at < 0 {
+			parts = append(parts, &seasonPart{held: map[accountSeason]bool{}})
+			at = len(parts) - 1
+		}
+		p := parts[at]
+		p.indexes = append(p.indexes, i)
+		p.held[held] = true
+		if to != 0 {
+			if p.to == 0 {
+				p.from, p.to = from, to
+			} else {
+				p.from, p.to = max(p.from, from), min(p.to, to)
+			}
+		}
+	}
+	return parts
+}
+
+// wholeSeries is a copy of the series listed whole that started in the part's years, when those copies are of one
+// series.
+func (p *seasonPart) wholeSeries(rows []*row, candidates []int, links *links) (int, bool) {
+	found, root := -1, -1
+	for _, i := range candidates {
+		if year := rows[i].year; p.to != 0 && (year < p.from || year > p.to) {
+			continue
+		}
+		switch {
+		case found < 0:
+			found, root = i, links.find(i)
+		case links.find(i) != root:
+			return 0, false
+		}
+	}
+	return found, found >= 0
+}
+
+// linkByTMDB joins rows that are one TMDB title, such as a film each provider names in another language. Years still
+// keep rows apart, against a wrong id, except those of copies of one season, which may be dated by the season.
+func linkByTMDB(rows []*row, links *links, tolerance int) int {
+	byRef := map[tmdb.Ref][]int{}
+	for i, r := range rows {
+		if r.tmdb != "" {
+			byRef[r.tmdb] = append(byRef[r.tmdb], i)
+		}
+	}
+	merges := 0
+	for _, ref := range slices.Sorted(maps.Keys(byRef)) {
+		merges += linkNearYears(rows, links, byRef[ref], tolerance, seriesYear)
 	}
 	return merges
 }
 
 // linkNearYears joins rows in order of their years, each with the one before when their years are close.
-func linkNearYears(rows []*row, links *links, indexes []int, tolerance int) int {
+func linkNearYears(rows []*row, links *links, indexes []int, tolerance int, yearOf func(*row) int) int {
 	sort.Slice(indexes, func(x, y int) bool {
-		yearX, yearY := rows[indexes[x]].year, rows[indexes[y]].year
+		yearX, yearY := yearOf(rows[indexes[x]]), yearOf(rows[indexes[y]])
 		if (yearX == 0) != (yearY == 0) {
 			return yearY == 0
 		}
@@ -201,7 +306,7 @@ func linkNearYears(rows []*row, links *links, indexes []int, tolerance int) int 
 	})
 	merges := 0
 	for i := 1; i < len(indexes); i++ {
-		previous, current := rows[indexes[i-1]].year, rows[indexes[i]].year
+		previous, current := yearOf(rows[indexes[i-1]]), yearOf(rows[indexes[i]])
 		if previous != 0 && current != 0 && current-previous > tolerance {
 			continue
 		}

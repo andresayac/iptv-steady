@@ -15,6 +15,8 @@ type Copy struct {
 	Extension string
 	Score     int
 	Category  int64
+	// Season is the season the copy's name gives, as in "Ozark T2", when its provider lists each season as a series.
+	Season int
 }
 
 type Title struct {
@@ -68,6 +70,9 @@ type Stats struct {
 	Titles       int
 	MultiAccount int
 	PosterMerges int
+	// SeasonMerges counts the joins of copies of seasons of a series, listed each as a series, with each other and with the
+	// whole series.
+	SeasonMerges int
 	// GuideByName counts the channels that took the guide id of the guide channel of their name.
 	GuideByName int
 	// TMDBTitles counts the titles whose TMDB id is known; TMDBMerges, the joins of copies that share it; TMDBArtwork, the

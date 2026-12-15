@@ -307,10 +307,47 @@ type episodeSlot struct {
 	sources []relay.Source
 }
 
+// fetchSeries asks each copy of a series for its seasons. A provider that lists each season as a series may give the
+// whole series for each, so of the copies of seasons an account holds, the rest are asked only when the first gives one
+// season.
 func (d *Details) fetchSeries(ctx context.Context, title *catalog.Title) []map[string]any {
 	answers := make([]map[string]any, len(title.Copies))
-	var group sync.WaitGroup
+	var first, rest []int
+	firstSeason := map[string]int{}
 	for i, version := range title.Copies {
+		if _, asked := firstSeason[version.Account]; version.Season > 0 && asked {
+			rest = append(rest, i)
+			continue
+		}
+		if version.Season > 0 {
+			firstSeason[version.Account] = i
+		}
+		first = append(first, i)
+	}
+	d.askSeries(ctx, title, first, answers)
+	var more []int
+	for _, i := range rest {
+		if seasons := seasonsHeld(answers[firstSeason[title.Copies[i].Account]]); seasons < 2 {
+			more = append(more, i)
+		}
+	}
+	d.askSeries(ctx, title, more, answers)
+	return answers
+}
+
+// seasonsHeld counts the seasons an answer holds episodes of.
+func seasonsHeld(answer map[string]any) int {
+	seasons := map[int]bool{}
+	for _, episode := range parseEpisodes(answer["episodes"]) {
+		seasons[episode.season] = true
+	}
+	return len(seasons)
+}
+
+func (d *Details) askSeries(ctx context.Context, title *catalog.Title, copies []int, answers []map[string]any) {
+	var group sync.WaitGroup
+	for _, i := range copies {
+		version := title.Copies[i]
 		account := d.pool.Get(version.Account)
 		if account == nil {
 			continue
@@ -330,7 +367,6 @@ func (d *Details) fetchSeries(ctx context.Context, title *catalog.Title) []map[s
 		})
 	}
 	group.Wait()
-	return answers
 }
 
 func (d *Details) series(ctx context.Context, title *catalog.Title) (*seriesEntry, error) {
@@ -352,8 +388,10 @@ func (d *Details) series(ctx context.Context, title *catalog.Title) (*seriesEntr
 		if parsed, ok := answer["info"].(map[string]any); ok && len(info) == 0 {
 			info = parsed
 		}
-		collectSeasons(answer["seasons"], seasonInfo)
-		for _, episode := range parseEpisodes(answer["episodes"]) {
+		episodes := parseEpisodes(answer["episodes"])
+		season := title.Copies[i].Season
+		collectSeasons(answer["seasons"], seasonInfo, renumber(episodes, season), season)
+		for _, episode := range episodes {
 			slotKey := [2]int{episode.season, episode.number}
 			if slots[slotKey] == nil {
 				slots[slotKey] = &episodeSlot{season: episode.season, number: episode.number, data: episode.data}
@@ -368,13 +406,47 @@ func (d *Details) series(ctx context.Context, title *catalog.Title) (*seriesEntr
 	return entry, nil
 }
 
-func collectSeasons(value any, into map[int]map[string]any) {
+// renumber gives the episodes of a copy of one season, named as in "Ozark T2", that season when they all have another,
+// as a provider may number its only season 1. It returns the season they had, or 0 when they keep theirs.
+func renumber(episodes []parsedEpisode, season int) (from int) {
+	if season == 0 || len(episodes) == 0 {
+		return 0
+	}
+	from = episodes[0].season
+	for _, episode := range episodes {
+		if episode.season != from {
+			return 0
+		}
+	}
+	if from == season {
+		return 0
+	}
+	for i := range episodes {
+		episodes[i].season = season
+	}
+	return from
+}
+
+// collectSeasons keeps the description of each season, the first an account gives. A season renumbered, from another
+// number to its own, takes the description of the number it had.
+func collectSeasons(value any, into map[int]map[string]any, from, to int) {
 	list, _ := value.([]any)
 	for _, item := range list {
-		if season, ok := item.(map[string]any); ok {
-			if n := number(season["season_number"]); into[n] == nil {
-				into[n] = season
+		season, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		n := number(season["season_number"])
+		if from != 0 {
+			if n != from {
+				continue
 			}
+			n = to
+			season = maps.Clone(season)
+			season["season_number"] = to
+		}
+		if into[n] == nil {
+			into[n] = season
 		}
 	}
 }
@@ -387,8 +459,10 @@ func (d *Details) assemble(title *catalog.Title, slots map[[2]int]*episodeSlot, 
 	slices.SortFunc(entry.slots, func(x, y *episodeSlot) int {
 		return cmp.Or(cmp.Compare(x.season, y.season), cmp.Compare(x.number, y.number))
 	})
+	// Episodes keep the numbers they had in titles merged into this one, so players keep where they stopped watching.
+	formers := d.catalog.IDs().Formers(title.ID)
 	for _, slot := range entry.slots {
-		slot.id = d.catalog.IDs().AssignEpisode(title.ID, slot.season, slot.number)
+		slot.id = d.catalog.IDs().AssignEpisodeOf(title.ID, formers, slot.season, slot.number)
 		entry.episodes[slot.id] = slot.sources
 		if info, ok := slot.data["info"].(map[string]any); ok {
 			entry.lengths[slot.id] = xtream.Info(info).RunningTime()

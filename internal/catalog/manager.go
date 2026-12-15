@@ -321,6 +321,9 @@ func (m *Manager) publish(sources []Source) {
 	if live := built.Section(xtream.Live); live != nil && live.Stats.GuideByName > 0 {
 		slog.Info("channels given the guide of their name", "channels", live.Stats.GuideByName)
 	}
+	if series := built.Section(xtream.Series); series != nil && series.Stats.SeasonMerges > 0 {
+		slog.Info("series joined from their seasons", "joins", series.Stats.SeasonMerges)
+	}
 	m.tmdb.Want(built.Wants())
 	films, series := built.Section(xtream.VOD), built.Section(xtream.Series)
 	if films != nil && series != nil && (films.Stats.TMDBTitles+series.Stats.TMDBTitles > 0 || m.tmdb.Searching()) {

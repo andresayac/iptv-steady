@@ -24,6 +24,13 @@ func spanOf(year, season int) span {
 	return span{year: year, from: year - 1, to: year + 1}
 }
 
+// SeasonYears are the years a series may have started in, given a copy of one of its seasons and the copy's year: a
+// provider dates the copy by the season or by the series' first. Both are 0 when the copy has no year.
+func SeasonYears(year, season int) (from, to int) {
+	years := spanOf(year, season)
+	return years.from, years.to
+}
+
 func (s span) holds(year int) bool { return s.to == 0 || year != 0 && year >= s.from && year <= s.to }
 
 // choose picks the title a search found for a name, or none. A candidate fits when its name, in the language asked or
