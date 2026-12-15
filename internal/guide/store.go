@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,8 @@ type Store struct {
 	last    map[string]*parsed
 	current atomic.Pointer[Guide]
 	renew   chan struct{}
+	// renewed is told of each guide built, when set.
+	renewed func(*Guide)
 }
 
 // NewStore keeps the guide of the pool's accounts, renewed every so often.
@@ -39,6 +42,9 @@ func (s *Store) Renew() {
 	default:
 	}
 }
+
+// OnRenewed has f told of each guide built from now on. It is set before Run starts.
+func (s *Store) OnRenewed(f func(*Guide)) { s.renewed = f }
 
 // Current returns the joined guide without waiting, or nil before the first one is ready.
 func (s *Store) Current() *Guide { return s.current.Load() }
@@ -74,7 +80,8 @@ func (s *Store) Run(ctx context.Context) {
 }
 
 func (s *Store) refreshLocked(ctx context.Context) (*Guide, error) {
-	all := s.pool.All()
+	// An account whose channels are not published has no guide to give them.
+	all := slices.DeleteFunc(slices.Clone(s.pool.All()), func(a *accounts.Account) bool { return !a.PublishesLive() })
 	fetched := make([]*parsed, len(all))
 	var group sync.WaitGroup
 	for i, account := range all {
@@ -107,6 +114,9 @@ func (s *Store) refreshLocked(ctx context.Context) (*Guide, error) {
 	}
 	g := combine(guides)
 	s.current.Store(g)
+	if s.renewed != nil {
+		s.renewed(g)
+	}
 	return g, nil
 }
 

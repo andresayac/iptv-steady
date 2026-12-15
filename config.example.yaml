@@ -193,7 +193,8 @@ catalog:
   # The guide id players look up for channels whose name matches a pattern, in place of the one their provider sends:
   # for providers without a guide, or with ids that name another channel. The ids are those of the joined guide at
   # /xmltv.php. category limits a rule to categories whose key matches it, the first matching rule wins, and an empty
-  # id leaves the channel without a guide.
+  # id leaves the channel without a guide. Without a rule, a channel lacking a guide id the guide has programmes for
+  # takes the id of a guide channel of the same name and country, when there is one.
   # guide_ids:
   #   - pattern: '\bcaracol'
   #     category: '^colombia'

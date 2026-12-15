@@ -47,6 +47,13 @@ func New(cfg *config.Config, manager *catalog.Manager, pool *accounts.Pool, engi
 		guides: guide.NewStore(pool, guideRefresh), devices: newDevices(), started: time.Now(), store: store, streams: newStreams(),
 	}
 	s.artwork = newArtwork(cfg.Upstream, filepath.Join(cfg.DataDir, "art"), s.localArtAllowed)
+	s.guides.OnRenewed(func(g *guide.Guide) {
+		channels := make([]catalog.GuideChannel, 0, len(g.Channels()))
+		for _, c := range g.Channels() {
+			channels = append(channels, catalog.GuideChannel{ID: c.ID, Names: c.Names})
+		}
+		manager.SetGuide(channels)
+	})
 	return s
 }
 

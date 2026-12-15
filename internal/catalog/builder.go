@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/xtream"
@@ -36,6 +37,18 @@ type Builder struct {
 	categories map[xtream.Kind]*categorizer
 	traits     []trait
 	guides     []guideRule
+	// guide holds the channels of the guide, for channels to take the guide id of the one of their name.
+	guide atomic.Pointer[guideIndex]
+}
+
+// SetGuide gives the builder the channels the guide has programmes for, and tells whether they differ from those it had.
+func (b *Builder) SetGuide(channels []GuideChannel) bool {
+	index := newGuideIndex(channels)
+	if old := b.guide.Load(); old != nil && old.fingerprint == index.fingerprint {
+		return false
+	}
+	b.guide.Store(index)
+	return true
 }
 
 func NewBuilder(cfg config.Catalog, ids *IDs) (*Builder, error) {
@@ -113,7 +126,9 @@ type row struct {
 	formerKey string
 	poster    string
 
-	categoryOrigin   string
+	categoryOrigin string
+	// categoryListed is the category the provider lists the stream in.
+	categoryListed   string
 	categoryKey      string
 	categoryShown    string
 	categoryPosition int
@@ -333,7 +348,7 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 		}
 	}
 	r.poster = b.names.posterKey(stream.Artwork(kind))
-	r.categoryOrigin = facts.origin
+	r.categoryOrigin, r.categoryListed = facts.origin, category
 	r.categoryKey, r.categoryShown = facts.key, facts.shown
 	// A move by name keeps categoryOrigin, so the title keeps its number.
 	if named, found := b.categories[kind].named(foldedName); found {
@@ -553,10 +568,30 @@ func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[stri
 		t.Name = tagged(t.Name, t.Copies, tags)
 		if i := slices.IndexFunc(g.rows, func(r *row) bool { return r.guided }); i >= 0 {
 			t.EPG = g.rows[i].guide
+		} else if index := b.guide.Load(); index != nil && !index.ids[t.EPG] {
+			if id := index.match(rowNames(g.rows)); id != "" {
+				t.EPG = id
+				stats.GuideByName++
+			}
 		}
 	}
 	countTitle(stats, accounts)
 	return t
+}
+
+// rowNames are the names a channel's copies have, and those of the categories they are in.
+func rowNames(rows []*row) (names, categories []string) {
+	for _, r := range rows {
+		if !slices.Contains(names, r.name) {
+			names = append(names, r.name)
+		}
+		for _, category := range []string{r.categoryListed, r.categoryShown} {
+			if category != "" && !slices.Contains(categories, category) {
+				categories = append(categories, category)
+			}
+		}
+	}
+	return names, categories
 }
 
 // tagged adds to a channel's name the tags of the accounts that carry it, in the order of their copies: quality, then

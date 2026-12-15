@@ -91,6 +91,17 @@ func (m *Manager) Apply(accounts []config.Account, fetch ...string) {
 	m.Refresh(fetch...)
 }
 
+// SetGuide takes the channels the guide has programmes for. When they changed, Run builds the catalog again from what is
+// saved, so that channels take the guide ids of the guide channels of their names.
+func (m *Manager) SetGuide(channels []GuideChannel) {
+	if m.builder.SetGuide(channels) {
+		m.mu.Lock()
+		m.rebuild = true
+		m.mu.Unlock()
+		m.Refresh()
+	}
+}
+
 // Refresh has Run read these accounts' catalogs from their providers now.
 func (m *Manager) Refresh(names ...string) {
 	m.mu.Lock()
@@ -285,8 +296,12 @@ func fetchUsable(ctx context.Context, account *accounts.Account) (*xtream.Catalo
 }
 
 func (m *Manager) publish(sources []Source) {
-	m.current.Store(m.builder.Build(sources))
+	built := m.builder.Build(sources)
+	m.current.Store(built)
 	m.SaveIDs()
+	if live := built.Section(xtream.Live); live != nil && live.Stats.GuideByName > 0 {
+		slog.Info("channels given the guide of their name", "channels", live.Stats.GuideByName)
+	}
 }
 
 // SaveIDs writes the numbers handed out since the last save, such as those of episodes opened since the last sync.

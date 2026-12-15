@@ -45,11 +45,13 @@ type Programme struct {
 type parsed struct {
 	channels   []string
 	channel    map[string]element
+	names      map[string][]string
 	programmes map[string][]Programme
 }
 
 type xmlChannel struct {
 	Attrs []xml.Attr `xml:",any,attr"`
+	Names []xmlText  `xml:"display-name"`
 	Inner []byte     `xml:",innerxml"`
 }
 
@@ -88,7 +90,7 @@ func parse(body io.Reader) (*parsed, error) {
 		}
 		return encoding.NewDecoder().Reader(input), nil
 	}
-	g := &parsed{channel: map[string]element{}, programmes: map[string][]Programme{}}
+	g := &parsed{channel: map[string]element{}, names: map[string][]string{}, programmes: map[string][]Programme{}}
 	inGuide, count := false, 0
 	for {
 		token, err := decoder.Token()
@@ -116,6 +118,11 @@ func parse(body io.Reader) (*parsed, error) {
 					g.channels = append(g.channels, id)
 				}
 				g.channel[id] = element{c.Attrs, c.Inner}
+				for _, name := range c.Names {
+					if name := strings.TrimSpace(name.Text); name != "" && !slices.Contains(g.names[id], name) {
+						g.names[id] = append(g.names[id], name)
+					}
+				}
 			}
 		case "programme":
 			var p xmlProgramme
@@ -179,6 +186,13 @@ func xmltvTime(value string) time.Time {
 type Guide struct {
 	document   []byte
 	programmes map[string][]Programme
+	channels   []Channel
+}
+
+// Channel is a channel of the guide that has programmes, with the names its guides give it.
+type Channel struct {
+	ID    string
+	Names []string
 }
 
 // combine joins the accounts' guides in the order of the accounts. A channel takes its programmes from the first
@@ -215,6 +229,8 @@ func combine(guides []*parsed) *Guide {
 					write(&out, "programme", programme.raw)
 				}
 				g.programmes[id] = slices.SortedStableFunc(slices.Values(programmes), func(x, y Programme) int { return x.Start.Compare(y.Start) })
+				// The names of the guide whose programmes these are: another guide may give the id to another channel.
+				g.channels = append(g.channels, Channel{ID: id, Names: p.names[id]})
 				break
 			}
 		}
@@ -238,6 +254,9 @@ func write(out *bytes.Buffer, name string, e element) {
 
 // Document is the joined guide as XMLTV.
 func (g *Guide) Document() []byte { return g.document }
+
+// Channels returns the channels that have programmes, in the order of the guide.
+func (g *Guide) Channels() []Channel { return g.channels }
 
 // Has tells whether a channel has programmes.
 func (g *Guide) Has(channel string) bool { return len(g.programmes[channel]) > 0 }

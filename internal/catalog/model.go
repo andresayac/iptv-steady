@@ -58,11 +58,13 @@ type AccountStats struct {
 }
 
 type Stats struct {
-	RawRows          int
-	BlockedRows      int
-	Titles           int
-	MultiAccount     int
-	PosterMerges     int
+	RawRows      int
+	BlockedRows  int
+	Titles       int
+	MultiAccount int
+	PosterMerges int
+	// GuideByName counts the channels that took the guide id of the guide channel of their name.
+	GuideByName      int
 	Accounts         map[string]*AccountStats
 	BlockedContent   map[string]int
 	HiddenCategories map[string]int

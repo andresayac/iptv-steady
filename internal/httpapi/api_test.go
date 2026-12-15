@@ -758,6 +758,39 @@ func TestPlayersAskingForAChannelsNextProgrammesGetThemFromTheJoinedGuide(t *tes
 	}
 }
 
+func TestAChannelWithoutAGuideIDGetsTheGuideOfItsName(t *testing.T) {
+	now := time.Now().UTC()
+	at := func(offset time.Duration) string { return now.Add(offset).Format("20060102150405 -0700") }
+	withGuide, withoutGuide := testkit.NewPanel(t), testkit.NewPanel(t)
+	withGuide.SetGuide(fmt.Sprintf(`<tv><channel id="caracol.co"><display-name>CARACOL FHD</display-name></channel>`+
+		`<programme start="%s" stop="%s" channel="caracol.co"><title>Now</title></programme></tv>`, at(-30*time.Minute), at(30*time.Minute)))
+	withGuide.SetList("get_live_categories", `[{"category_id":"1","category_name":"News"}]`)
+	withGuide.SetList("get_live_streams", `[{"name":"Other","stream_id":"9","category_id":"1"}]`)
+	withoutGuide.SetList("get_live_categories", `[{"category_id":"1","category_name":"Colombia"}]`)
+	withoutGuide.SetList("get_live_streams", `[{"name":"Caracol HD","stream_id":"7","category_id":"1"}]`)
+	s := newStand(t, withoutGuide, withGuide)
+	s.sync()
+	if status, _, _ := s.get(s.guideURL()); status != http.StatusOK {
+		t.Fatalf("guide status %d", status)
+	}
+	// The renewed guide asks for the catalog to be built again; a sync builds it here.
+	s.sync()
+
+	var channel string
+	for _, row := range s.rows("get_live_streams") {
+		if row["name"] == "Caracol HD" {
+			channel = id(row["stream_id"])
+			if row["epg_channel_id"] != "caracol.co" {
+				t.Fatalf("epg_channel_id = %v, want caracol.co", row["epg_channel_id"])
+			}
+		}
+	}
+	short := s.listings("get_short_epg", "stream_id", channel)
+	if len(short) != 1 {
+		t.Fatalf("short guide = %v, want the programme on now", short)
+	}
+}
+
 func listing(t *testing.T, entry map[string]any, field string) string {
 	t.Helper()
 	value, ok := entry[field].(string)

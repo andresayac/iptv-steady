@@ -31,6 +31,7 @@ type Account struct {
 	breakerCooldown time.Duration
 	releaseLag      atomic.Int64
 	liveReleaseLag  atomic.Int64
+	publishesLive   atomic.Bool
 	// settings is what the account was last given. Only the pool, holding its lock, reads it.
 	settings config.Account
 
@@ -82,6 +83,9 @@ func (a *Account) counted(now time.Time) []time.Time {
 
 // Client is what talks to the provider, with the account's current address and login.
 func (a *Account) Client() *xtream.Client { return a.client.Load() }
+
+// PublishesLive tells whether the account's channels are in the catalog.
+func (a *Account) PublishesLive() bool { return a.publishesLive.Load() }
 
 func (a *Account) limit() int {
 	if configured := int(a.configuredMax.Load()); configured > 0 {
@@ -295,6 +299,7 @@ func (p *Pool) Set(accounts []config.Account) {
 		account.configuredMax.Store(int64(settings.MaxConnections))
 		account.releaseLag.Store(int64(settings.ReleaseLag))
 		account.liveReleaseLag.Store(int64(settings.LiveReleaseLag))
+		account.publishesLive.Store(len(settings.Sections) == 0 || slices.Contains(settings.Sections, string(xtream.Live)))
 		account.settings = settings
 		next.list = append(next.list, account)
 		next.byName[settings.Name] = account

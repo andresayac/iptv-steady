@@ -3,6 +3,7 @@ package guide
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,5 +91,43 @@ func TestNextSkipsEndedProgrammesAndStopsAtTheLimit(t *testing.T) {
 	}
 	if got := titles(g.Next("one.co", now, 0)); got != "Now,Next,Later" {
 		t.Fatalf("next without a limit = %s", got)
+	}
+}
+
+func TestTheGuideListsItsChannelsWithTheNamesOfTheGuideTheirProgrammesComeFrom(t *testing.T) {
+	one, two := testkit.NewPanel(t), testkit.NewPanel(t)
+	one.SetGuide(`<tv><channel id="one.co"><display-name>One HD</display-name><display-name> One </display-name><display-name>One HD</display-name></channel>` +
+		`<channel id="idle.co"><display-name>Idle</display-name></channel>` +
+		`<programme start="20261214020000 +0000" stop="20261214030000 +0000" channel="one.co"><title>One</title></programme></tv>`)
+	two.SetGuide(`<tv><channel id="two.co"><display-name>Two</display-name></channel>` +
+		`<programme start="20261214020000 +0000" stop="20261214030000 +0000" channel="two.co"><title>Two</title></programme></tv>`)
+	g := refresh(t, NewStore(accounts.NewPool(testkit.Config(t, one, two)), time.Hour))
+
+	names := map[string][]string{}
+	for _, channel := range g.Channels() {
+		names[channel.ID] = channel.Names
+	}
+	if len(names) != 2 || !slices.Equal(names["one.co"], []string{"One HD", "One"}) || !slices.Equal(names["two.co"], []string{"Two"}) {
+		t.Fatalf("channels = %v, want one.co [One HD One] and two.co [Two]; a channel without programmes is left out", names)
+	}
+}
+
+func TestAnAccountThatPublishesNoChannelsGivesNothingToTheGuide(t *testing.T) {
+	live, films := testkit.NewPanel(t), testkit.NewPanel(t)
+	live.SetGuide(`<tv><programme start="20261214020000 +0000" stop="20261214030000 +0000" channel="one.co"><title>One</title></programme></tv>`)
+	films.SetGuide(`<tv><programme start="20261214020000 +0000" stop="20261214030000 +0000" channel="two.co"><title>Two</title></programme></tv>`)
+	cfg := testkit.Config(t, live, films)
+	cfg.Accounts[1].Sections = []string{"vod", "series"}
+	var renewed *Guide
+	s := NewStore(accounts.NewPool(cfg), time.Hour)
+	s.OnRenewed(func(g *Guide) { renewed = g })
+
+	g := refresh(t, s)
+
+	if !g.Has("one.co") || g.Has("two.co") {
+		t.Fatalf("guide of an account without channels was used: %s", g.Document())
+	}
+	if renewed != g {
+		t.Fatal("the renewed guide was not handed on")
 	}
 }
