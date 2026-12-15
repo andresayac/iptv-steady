@@ -204,6 +204,17 @@ catalog:
   # cut them off. The poster then comes from another account's copy, in lists and in details; numbers do not change.
   # avoid_artwork_hosts: [images.provider-one.example]
 
+  # Looks films and series up on TMDB by name and year: their poster and backdrop when they have none or only on a host
+  # to avoid, their synopsis when they have none, and copies of one TMDB title join whatever their names. Without a token,
+  # titles take the TMDB ids their providers' details give. The token is an API read access token or API key from your
+  # TMDB account settings. Defaults: language es-MX, 20 requests a second, titles found nowhere looked up again after
+  # 30 days (720h).
+  # tmdb:
+  #   token: ${TMDB_API_KEY}
+  #   language: es-MX
+  #   requests_per_second: 20
+  #   retry_after: 720h
+
   # Turning a section off lists every provider entry on its own, and gives its titles new numbers.
   merge:
     vod: true

@@ -19,6 +19,7 @@ import (
 
 	"iptv-steady/internal/accounts"
 	"iptv-steady/internal/config"
+	"iptv-steady/internal/tmdb"
 	"iptv-steady/internal/xtream"
 )
 
@@ -36,6 +37,8 @@ type Manager struct {
 	pool     *accounts.Pool
 	builder  *Builder
 	ids      *IDs
+	// tmdb keeps the TMDB titles films and series are, and looks up those no provider tells.
+	tmdb     *tmdb.Resolver
 	rawDir   string
 	interval time.Duration
 	current  atomic.Pointer[Catalog]
@@ -71,7 +74,12 @@ func NewManager(cfg *config.Config, pool *accounts.Pool) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{pool: pool, builder: builder, ids: ids, rawDir: rawDir, interval: cfg.Sync.Interval, changed: make(chan struct{}, 1), pending: map[string]bool{}, reads: map[string]Read{}}
+	resolver := tmdb.Open(filepath.Join(cfg.DataDir, "tmdb.json.gz"), tmdb.Options{
+		Token: cfg.Catalog.TMDB.Token, Language: cfg.Catalog.TMDB.Language,
+		RequestsPerSecond: cfg.Catalog.TMDB.RequestsPerSecond, RetryAfter: cfg.Catalog.TMDB.RetryAfter,
+	})
+	builder.SetTMDB(resolver)
+	m := &Manager{pool: pool, builder: builder, ids: ids, tmdb: resolver, rawDir: rawDir, interval: cfg.Sync.Interval, changed: make(chan struct{}, 1), pending: map[string]bool{}, reads: map[string]Read{}}
 	m.accounts.Store(enabled(cfg.Accounts))
 	return m, nil
 }
@@ -147,6 +155,17 @@ func (m *Manager) noteRead(account string, change func(*Read)) {
 func (m *Manager) Current() *Catalog { return m.current.Load() }
 
 func (m *Manager) IDs() *IDs { return m.ids }
+
+// TMDB keeps the TMDB titles films and series are.
+func (m *Manager) TMDB() *tmdb.Resolver { return m.tmdb }
+
+// tmdbChanged builds the catalog again from what is saved, with the TMDB titles found since the last build.
+func (m *Manager) tmdbChanged() {
+	m.mu.Lock()
+	m.rebuild = true
+	m.mu.Unlock()
+	m.Refresh()
+}
 
 // Find locates a title by the ID a player knows, following merges.
 func (m *Manager) Find(kind xtream.Kind, id int64) *Title {
@@ -302,6 +321,13 @@ func (m *Manager) publish(sources []Source) {
 	if live := built.Section(xtream.Live); live != nil && live.Stats.GuideByName > 0 {
 		slog.Info("channels given the guide of their name", "channels", live.Stats.GuideByName)
 	}
+	m.tmdb.Want(built.Wants())
+	films, series := built.Section(xtream.VOD), built.Section(xtream.Series)
+	if films != nil && series != nil && (films.Stats.TMDBTitles+series.Stats.TMDBTitles > 0 || m.tmdb.Searching()) {
+		slog.Info("titles known on TMDB", "films", films.Stats.TMDBTitles, "series", series.Stats.TMDBTitles,
+			"joined", films.Stats.TMDBMerges+series.Stats.TMDBMerges, "posters", films.Stats.TMDBArtwork+series.Stats.TMDBArtwork,
+			"to_look_up", m.tmdb.Pending())
+	}
 }
 
 // SaveIDs writes the numbers handed out since the last save, such as those of episodes opened since the last sync.
@@ -316,6 +342,9 @@ func (m *Manager) Run(ctx context.Context) {
 		// Stopped while the saved catalog was being read: no sync starts only to be cut short.
 		return
 	}
+	var resolving sync.WaitGroup
+	resolving.Go(func() { m.tmdb.Run(ctx, m.tmdbChanged) })
+	defer resolving.Wait()
 	if catalog := m.Current(); catalog == nil || time.Since(catalog.FetchedAt) > m.interval {
 		m.syncAndLog(ctx)
 	}

@@ -4,6 +4,8 @@ import (
 	"maps"
 	"slices"
 	"sort"
+
+	"iptv-steady/internal/tmdb"
 )
 
 // links joins rows into titles. Providers date one film a year apart, so rows whose years are that close join; but
@@ -158,12 +160,29 @@ func linkByPoster(rows []*row, links *links, maxTitles, tolerance int) int {
 		if len(titles) > maxTitles {
 			continue
 		}
-		merges += linkPosterRows(rows, links, indexes, tolerance)
+		merges += linkNearYears(rows, links, indexes, tolerance)
 	}
 	return merges
 }
 
-func linkPosterRows(rows []*row, links *links, indexes []int, tolerance int) int {
+// linkByTMDB joins rows that are one TMDB title, such as a film each provider names in another language. Years still
+// keep rows apart, against a wrong id.
+func linkByTMDB(rows []*row, links *links, tolerance int) int {
+	byRef := map[tmdb.Ref][]int{}
+	for i, r := range rows {
+		if r.tmdb != "" {
+			byRef[r.tmdb] = append(byRef[r.tmdb], i)
+		}
+	}
+	merges := 0
+	for _, ref := range slices.Sorted(maps.Keys(byRef)) {
+		merges += linkNearYears(rows, links, byRef[ref], tolerance)
+	}
+	return merges
+}
+
+// linkNearYears joins rows in order of their years, each with the one before when their years are close.
+func linkNearYears(rows []*row, links *links, indexes []int, tolerance int) int {
 	sort.Slice(indexes, func(x, y int) bool {
 		yearX, yearY := rows[indexes[x]].year, rows[indexes[y]].year
 		if (yearX == 0) != (yearY == 0) {

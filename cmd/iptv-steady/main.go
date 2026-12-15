@@ -24,6 +24,7 @@ Usage: iptv-steady [-config config.yaml] [-days 7] [-titles 10 -reading 20s -see
   sync     Download every catalog once and print a summary
   report   Summarize playback interruptions and recoveries
   probe    Open every account's copy of random movies, one at a time, and compare them
+  tmdb     Look random films and series up on TMDB, without keeping anything, and show what each was found to be
 `
 
 func main() {
@@ -36,7 +37,7 @@ func main() {
 func run() error {
 	configPath := flag.String("config", "config.yaml", "configuration file")
 	days := flag.Int("days", 7, "days covered by the report")
-	titles := flag.Int("titles", 10, "movies the probe opens")
+	titles := flag.Int("titles", 10, "movies the probe opens, or titles the tmdb command looks up")
 	reading := flag.Duration("reading", 20*time.Second, "how long the probe reads each copy")
 	seed := flag.Uint64("seed", 0, "picks the probe's movies; 0 picks new ones")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
@@ -67,6 +68,8 @@ func run() error {
 		return instance.Report(os.Stdout, *days)
 	case "probe":
 		return instance.Probe(ctx, os.Stdout, probe.Options{Titles: *titles, Seed: *seed, Reading: *reading})
+	case "tmdb":
+		return instance.LookUp(ctx, os.Stdout, *titles, *seed)
 	}
 	flag.Usage()
 	return errors.New("unknown command: " + command)

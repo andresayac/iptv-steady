@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"iptv-steady/internal/config"
+	"iptv-steady/internal/tmdb"
 	"iptv-steady/internal/xtream"
 )
 
@@ -39,6 +40,29 @@ type Builder struct {
 	guides     []guideRule
 	// guide holds the channels of the guide, for channels to take the guide id of the one of their name.
 	guide atomic.Pointer[guideIndex]
+	// tmdb tells the TMDB titles films and series are, when set.
+	tmdb TMDB
+}
+
+// TMDB tells the TMDB titles films and series are: the one a provider's details gave for a copy, the one looking a
+// copy's name up found, and what TMDB says of it.
+type TMDB interface {
+	Given(kind tmdb.Kind, account, id string) tmdb.Ref
+	Found(kind tmdb.Kind, name string, year int) tmdb.Ref
+	Entry(ref tmdb.Ref) (tmdb.Entry, bool)
+}
+
+// SetTMDB has builds take TMDB titles from known. Set it before the first build.
+func (b *Builder) SetTMDB(known TMDB) { b.tmdb = known }
+
+func tmdbKind(kind xtream.Kind) tmdb.Kind {
+	switch kind {
+	case xtream.VOD:
+		return tmdb.Movie
+	case xtream.Series:
+		return tmdb.TV
+	}
+	return ""
 }
 
 // SetGuide gives the builder the channels the guide has programmes for, and tells whether they differ from those it had.
@@ -139,6 +163,9 @@ type row struct {
 	// guide is the guide id a rule gives the channel, when guided.
 	guide  string
 	guided bool
+	// tmdb is the TMDB title the copy is; given is set when its provider said so.
+	tmdb  tmdb.Ref
+	given bool
 }
 
 type group struct {
@@ -175,6 +202,12 @@ func (b *Builder) section(kind xtream.Kind, read sectionRows, tags map[string]st
 	section.Categories = b.orderCategories(kind, categories)
 	section.Stats = stats
 	sortByAdded(section.Titles)
+	for _, t := range section.Titles {
+		if t.want != nil {
+			section.wants = append(section.wants, *t.want)
+			t.want = nil
+		}
+	}
 	section.prepare()
 	return section
 }
@@ -348,6 +381,13 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 		}
 	}
 	r.poster = b.names.posterKey(stream.Artwork(kind))
+	if kind != xtream.Live && b.tmdb != nil {
+		r.tmdb = b.tmdb.Given(tmdbKind(kind), account, id)
+		r.given = r.tmdb != ""
+		if !r.given && r.key != unnamed {
+			r.tmdb = b.tmdb.Found(tmdbKind(kind), r.key, r.year)
+		}
+	}
 	r.categoryOrigin, r.categoryListed = facts.origin, category
 	r.categoryKey, r.categoryShown = facts.key, facts.shown
 	// A move by name keeps categoryOrigin, so the title keeps its number.
@@ -429,6 +469,7 @@ func (b *Builder) group(kind xtream.Kind, rows []*row, stats *Stats) []group {
 	default:
 		linkByTitle(rows, links, identity.YearTolerance)
 		stats.PosterMerges = linkByPoster(rows, links, identity.PosterMaxTitles, identity.YearTolerance)
+		stats.TMDBMerges = linkByTMDB(rows, links, identity.YearTolerance)
 	}
 	members := map[int][]int{}
 	for i := range rows {
@@ -563,6 +604,9 @@ func (b *Builder) title(kind xtream.Kind, g group, id int64, categories map[stri
 		t.Added = strconv.FormatInt(earliest, 10)
 	}
 	b.avoidArtwork(t, kind, g.rows)
+	if kind != xtream.Live && b.tmdb != nil {
+		b.takeTMDB(t, kind, g.rows, stats)
+	}
 	if kind == xtream.Live {
 		t.plain = t.Name
 		t.Name = tagged(t.Name, t.Copies, tags)
@@ -607,6 +651,75 @@ func tagged(name string, copies []Copy, tags map[string]string) string {
 		return name
 	}
 	return name + " [" + strings.Join(shown, "+") + "]"
+}
+
+// takeTMDB gives a title its TMDB id, and, from TMDB, the poster and backdrop it lacks or has only on a host to avoid,
+// and the synopsis it lacks. A title whose id is not known is to be looked up.
+func (b *Builder) takeTMDB(t *Title, kind xtream.Kind, rows []*row, stats *Stats) {
+	ref := commonRef(rows)
+	if ref == "" {
+		t.want = b.tmdbWant(kind, rows, t.Year)
+		return
+	}
+	t.TMDB = ref.ID()
+	stats.TMDBTitles++
+	entry, found := b.tmdb.Entry(ref)
+	if !found {
+		return
+	}
+	avoid := b.cfg.AvoidArtworkHosts
+	if poster := entry.PosterURL(); poster != "" && (t.Icon == "" || ArtAvoided(t.Icon, avoid)) {
+		t.Icon = poster
+		stats.TMDBArtwork++
+	}
+	if backdrop := entry.BackdropURL(); backdrop != "" && (len(t.Backdrop) == 0 || avoidedOnly(t.Backdrop, avoid)) {
+		t.Backdrop = []string{backdrop}
+	}
+	if t.Plot == "" {
+		t.Plot = entry.Plot
+	}
+}
+
+// commonRef is the TMDB title most of a title's copies are, those their providers named first; ties go to the copy
+// that plays first.
+func commonRef(rows []*row) tmdb.Ref {
+	for _, given := range []bool{true, false} {
+		votes := map[tmdb.Ref]int{}
+		var best tmdb.Ref
+		for _, r := range rows {
+			if r.tmdb == "" || r.given != given {
+				continue
+			}
+			votes[r.tmdb]++
+			if best == "" || votes[r.tmdb] > votes[best] {
+				best = r.tmdb
+			}
+		}
+		if best != "" {
+			return best
+		}
+	}
+	return ""
+}
+
+// tmdbWant is how to look a title up: by the names its copies show, and under the keys of their names.
+func (b *Builder) tmdbWant(kind xtream.Kind, rows []*row, year int) *tmdb.Want {
+	want := &tmdb.Want{Kind: tmdbKind(kind), Year: year}
+	for _, r := range rows {
+		if strings.HasPrefix(r.key, "#") {
+			continue
+		}
+		if key := (tmdb.Key{Name: r.key, Year: r.year}); !slices.Contains(want.Keys, key) {
+			want.Keys = append(want.Keys, key)
+		}
+		if name := b.names.display(r.name, r.year); name != "" && !slices.Contains(want.Names, name) {
+			want.Names = append(want.Names, name)
+		}
+	}
+	if len(want.Keys) == 0 {
+		return nil
+	}
+	return want
 }
 
 // avoidArtwork takes a title's artwork from a copy that has it elsewhere when the copy that plays first has it on a host to

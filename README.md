@@ -28,7 +28,7 @@ IPTV Steady does that reload for you, in seconds, from the exact byte the player
 | A movie or episode freezes and only reloading fixes it | **Yes.** This is what it was built for |
 | Playback dies when one provider has a bad night | **Yes**, if another of your accounts has the same file |
 | Lists take forever to open in your app | **Yes.** They come from memory and are a fraction of the size |
-| The same film appears again and again across accounts | **Mostly.** The same name and year, or the same poster, become one entry |
+| The same film appears again and again across accounts | **Mostly.** The same name and year, the same poster, or the same TMDB title become one entry |
 | Categories are a mess of repeated names | **Yes.** Rename, join and pin them from the configuration |
 | A live channel cuts out now and then | **Partly.** It reconnects in seconds and switches account, but the video between the two connections is lost |
 | A channel is offline at the provider | **Only** if another account carries it. Otherwise you get a quick error instead of a long wait |
@@ -274,6 +274,7 @@ Logos, covers and backdrops come from your providers' image hosts, and few of th
 | `catalog.channel_tags` | Short tags after channel names, to show which accounts carry each channel. Read only until the panel first runs; then each account's `tag` |
 | `catalog.avoid_artwork_hosts` | Image hosts a title takes its poster and backdrops from only when no other copy has them elsewhere, for hosts that serve images slowly or cut them off |
 | `catalog.guide_ids` | Which guide id a channel looks up, for channels whose provider sends none or a wrong one |
+| `catalog.tmdb` | A TMDB token, to find the TMDB title of each film and series for its artwork and synopsis, and to join copies named differently |
 | `ranking` | How much each account's record at that hour weighs on which copy plays first |
 
 Restart after changing the configuration. Users and accounts changed in the panel apply without one. Catalog rules apply right away from the saved catalogs, with no new requests to your providers, and channel numbers stay the same when you rename or join categories.
@@ -451,6 +452,17 @@ catalog:
     - { pattern: '\bsd\b', score: -10 }
 ```
 
+**Find films and series on TMDB.** Many providers give the TMDB id of a film only in its details, and some never do. The server keeps the id each provider's details give when a player opens a title, and with a TMDB token it looks up the others by name and year, at most 20 a second, newest first: about two requests a title, so the first time a catalog of 70,000 titles takes about two hours. A title takes the id only when TMDB has one title of that name, in Spanish or in its original language, from a year at most one apart; when several fit and one is from the title's own year, that one. When none fits, the first titles of the right years are read with every name TMDB knows them by, in every language and as alternative titles, so that a film named as in Spain is found while TMDB answers with its Mexican name; a name with a part in brackets is searched by each part too. Anything less certain, the title stays as it is, and it is looked up again after 30 days. On two samples of 200 titles of four providers, 76% and 78% were found, and the rest were mostly karaoke, music and TV segments. Copies of one TMDB title join even when their providers name them in different languages, unless their years are further apart than `year_tolerance`. A title takes TMDB's poster and backdrop when it has none or only on a host in `avoid_artwork_hosts`, and TMDB's synopsis when it has none; lists and details give the id as `tmdb` and `tmdb_id`. What was found stays in `tmdb.json.gz` in the data directory. Get a token in your TMDB account settings, under API, put it in `.env` as `TMDB_API_KEY`, and add:
+
+```yaml
+catalog:
+  tmdb:
+    token: ${TMDB_API_KEY}
+    language: es-MX
+```
+
+To see how many titles are found, and whether rightly, before the server looks them all up, `iptv-steady -titles 200 tmdb` looks up random titles and prints what each was found to be, without keeping anything. The server logs how many films and series it knows on TMDB each time it builds the catalog.
+
 **Movies from one account, channels from another.** Each account publishes only its sections:
 
 ```yaml
@@ -474,7 +486,7 @@ accounts:
   `sysctl -w net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr`.
 - Live channels reconnect and switch accounts, but play without a delay buffer: the video between two connections is lost, and a pause longer than the player's own buffer shows.
 - Channels requested as HLS, or that answer a `.ts` request with an HLS playlist, are relayed playlist by playlist. Every address in the provider's playlist becomes a sealed name on this server that only the viewer it was given to can use, so players never see the provider's address or credentials. These channels do not switch accounts while playing and do not show in the web panel. The proxy does not count them against an account's connections, though the provider does. The key that seals these names is kept in `hls.key` in the data directory, so a player watching such a channel carries on through a restart. Deleting the file ends every name given so far.
-- Identity is based on names, years and posters. The same film under unrelated names stays duplicated, and so does a film one provider dates two years or more away from the others. A title never spans more years than `year_tolerance`, so films that share a name stay apart, and the editions of an annual event stay apart when their names end in the year, as in *WWE Royal Rumble 2020*. Channels join when their names match within a category, and a + after a word counts, so *Win Sports+* stays apart from *Win Sports*.
+- Identity is based on names, years, posters and, when known, TMDB ids. The same film under unrelated names stays duplicated unless TMDB knows both copies, and so does a film one provider dates two years or more away from the others. A title never spans more years than `year_tolerance`, so films that share a name stay apart, and the editions of an annual event stay apart when their names end in the year, as in *WWE Royal Rumble 2020*. Channels join when their names match within a category, and a + after a word counts, so *Win Sports+* stays apart from *Win Sports*.
 - A title appears only in the first category its provider gives it, even when the provider lists it in several.
 - The guide at `/xmltv.php` joins the guides of every account whose guide lists programmes, read again every 6 hours. A channel takes its programmes from the first account whose guide has them, and an account whose guide fails keeps its last good one. Players asking for a channel's next programmes get them from that guide too. An account that publishes no channels (`sections` without `live`) is not asked for its guide. A channel shows programmes only when its guide id is in one of those guides, or when the name of a channel there is its own: see `guide_ids`. Catch-up is not supported.
 
@@ -487,7 +499,7 @@ This software provides no content: you are responsible for your accounts and for
 ## Planned
 
 - A delay buffer for live channels, and account switching for channels relayed as HLS
-- Optional TMDB enrichment: posters, clean names and joining translated titles
+- Names and synopses from TMDB in one language for every title
 - Catalog and playback settings from the web panel, as users and accounts are now
 
 ## Tests

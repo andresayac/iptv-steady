@@ -301,6 +301,21 @@ type Catalog struct {
 	// AvoidArtworkHosts are image hosts a title takes its artwork from only when no copy has artwork elsewhere: hosts
 	// that serve images slowly or cut them off.
 	AvoidArtworkHosts []string `yaml:"avoid_artwork_hosts"`
+	// TMDB finds the TMDB titles films and series are, for their artwork and synopsis and to join copies whose providers
+	// name them differently.
+	TMDB TMDB `yaml:"tmdb"`
+}
+
+// TMDB says how titles are looked up on TMDB. Without a token, titles take TMDB ids only from their providers' details.
+type TMDB struct {
+	// Token is a TMDB API read access token or API key.
+	Token string `yaml:"token"`
+	// Language is the language of names and synopses, es-MX when empty.
+	Language string `yaml:"language"`
+	// RequestsPerSecond bounds the requests made to TMDB, 20 when zero.
+	RequestsPerSecond float64 `yaml:"requests_per_second"`
+	// RetryAfter is how long a title nothing was found for waits before it is looked up again, 30 days when zero.
+	RetryAfter time.Duration `yaml:"retry_after"`
 }
 
 type GuideID struct {
@@ -427,6 +442,7 @@ func (c *Config) expandReferences() error {
 	}
 	e.apply(&c.Admin.Username)
 	e.apply(&c.Admin.Password)
+	e.apply(&c.Catalog.TMDB.Token)
 	for i := range c.Accounts {
 		a := &c.Accounts[i]
 		e.apply(&a.URL)
@@ -506,6 +522,7 @@ func (c *Config) Validate() error {
 	p.require(c.Upstream.BusyWait >= 0, "upstream.busy_wait must not be negative")
 	p.require(c.Live.Linger >= 0 && c.Live.Backlog >= 0, "live.linger and live.backlog must not be negative")
 	p.require(c.Ranking.Weight >= 0, "ranking.weight must not be negative")
+	p.require(c.Catalog.TMDB.RequestsPerSecond >= 0 && c.Catalog.TMDB.RetryAfter >= 0, "catalog.tmdb.requests_per_second and catalog.tmdb.retry_after must not be negative")
 	if c.Ranking.Weight > 0 {
 		p.positive(map[string]int64{"ranking.half_life": int64(c.Ranking.HalfLife), "ranking.trial": int64(c.Ranking.Trial)})
 	}

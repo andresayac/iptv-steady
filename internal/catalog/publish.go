@@ -54,6 +54,7 @@ type vodRow struct {
 	ReleaseDate string  `json:"release_date,omitempty"`
 	Trailer     string  `json:"youtube_trailer,omitempty"`
 	Runtime     string  `json:"episode_run_time,omitempty"`
+	TMDB        string  `json:"tmdb,omitempty"`
 }
 
 type seriesRow struct {
@@ -77,6 +78,7 @@ type seriesRow struct {
 	Backdrop    []string `json:"backdrop_path,omitempty"`
 	Trailer     string   `json:"youtube_trailer,omitempty"`
 	Runtime     string   `json:"episode_run_time,omitempty"`
+	TMDB        string   `json:"tmdb,omitempty"`
 }
 
 type liveRow struct {
@@ -115,7 +117,7 @@ func (s *Section) row(number int, t *Title, category int64, art Art) any {
 	rating5, _ := strconv.ParseFloat(t.Rating5, 64)
 	switch s.Kind {
 	case xtream.Series:
-		out := seriesRow{Num: number, Name: t.Name, StreamType: "series", SeriesID: t.ID, Cover: art.URL(t.Icon), Modified: t.Modified, Rating: t.Rating, Rating5: rating5, CategoryID: categoryID, CategoryIDs: categories}
+		out := seriesRow{Num: number, Name: t.Name, StreamType: "series", SeriesID: t.ID, Cover: art.URL(t.Icon), Modified: t.Modified, Rating: t.Rating, Rating5: rating5, CategoryID: categoryID, CategoryIDs: categories, TMDB: t.TMDB}
 		if !s.slim {
 			out.Title, out.Year, out.Plot, out.Cast, out.Director, out.Genre, out.ReleaseDate, out.Backdrop, out.Trailer, out.Runtime = t.BareName(), yearText(t.Year), t.Plot, t.Cast, t.Director, t.Genre, t.ReleaseDate, art.urls(t.Backdrop), t.Trailer, t.Runtime
 		}
@@ -123,7 +125,7 @@ func (s *Section) row(number int, t *Title, category int64, art Art) any {
 	case xtream.Live:
 		return liveRow{Num: number, Name: s.NameIn(t, s.scope), StreamType: "live", StreamID: t.ID, StreamIcon: art.URL(t.Icon), EPG: t.EPG, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories}
 	}
-	out := vodRow{Num: number, Name: t.Name, StreamType: "movie", StreamID: t.ID, StreamIcon: art.URL(t.Icon), Rating: t.Rating, Rating5: rating5, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories, Extension: t.ExtensionIn(s.scope)}
+	out := vodRow{Num: number, Name: t.Name, StreamType: "movie", StreamID: t.ID, StreamIcon: art.URL(t.Icon), Rating: t.Rating, Rating5: rating5, Added: t.Added, CategoryID: categoryID, CategoryIDs: categories, Extension: t.ExtensionIn(s.scope), TMDB: t.TMDB}
 	if !s.slim {
 		out.Title, out.Year, out.Plot, out.Cast, out.Director, out.Genre, out.ReleaseDate, out.Trailer, out.Runtime = t.BareName(), yearText(t.Year), t.Plot, t.Cast, t.Director, t.Genre, t.ReleaseDate, t.Trailer, t.Runtime
 	}

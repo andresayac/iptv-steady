@@ -18,6 +18,7 @@ import (
 	"iptv-steady/internal/catalog"
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/relay"
+	"iptv-steady/internal/tmdb"
 	"iptv-steady/internal/ttlcache"
 	"iptv-steady/internal/xtream"
 )
@@ -91,6 +92,15 @@ func (d *Details) fillInfo(info map[string]any, title *catalog.Title, coverKey s
 	setIfEmpty(info, "youtube_trailer", title.Trailer)
 	setIfEmpty(info, "releasedate", title.ReleaseDate)
 	setIfEmpty(info, "releaseDate", title.ReleaseDate)
+	setIfEmpty(info, "tmdb_id", title.TMDB)
+}
+
+// noteTMDB keeps the TMDB id a provider's details give for its copy, so that the copy joins the others of its title and
+// takes TMDB's artwork. Panels write it as tmdb_id or tmdb.
+func (d *Details) noteTMDB(kind tmdb.Kind, version catalog.Copy, info map[string]any) {
+	if id := cmp.Or(text(info["tmdb_id"]), text(info["tmdb"])); id != "" {
+		d.catalog.TMDB().Give(kind, version.Account, version.ID, id)
+	}
 }
 
 // preferTitleArt drops artwork the details have on a host to avoid when the title has its own elsewhere, so that the
@@ -239,6 +249,7 @@ func (d *Details) askMovieInfo(ctx context.Context, version catalog.Copy) map[st
 	if json.Unmarshal(answer.Info, &parsed) != nil || len(parsed) == 0 {
 		return nil
 	}
+	d.noteTMDB(tmdb.Movie, version, parsed)
 	return parsed
 }
 
@@ -311,6 +322,9 @@ func (d *Details) fetchSeries(ctx context.Context, title *catalog.Title) []map[s
 			if err := account.Client().Get(attempt, "get_series_info", url.Values{"series_id": {version.ID}}, &answer); err != nil {
 				slog.Debug("series details failed", "error", err)
 				return
+			}
+			if info, ok := answer["info"].(map[string]any); ok {
+				d.noteTMDB(tmdb.TV, version, info)
 			}
 			answers[i] = answer
 		})

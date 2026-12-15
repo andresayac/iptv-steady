@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"iptv-steady/internal/tmdb"
 	"iptv-steady/internal/xtream"
 )
 
@@ -33,11 +34,15 @@ type Title struct {
 	Trailer     string
 	Runtime     string
 	EPG         string
-	Backdrop    []string
-	Categories  []int64
-	Copies      []Copy
+	// TMDB is the film's or series' TMDB id, when known.
+	TMDB       string
+	Backdrop   []string
+	Categories []int64
+	Copies     []Copy
 	// plain is a channel's name before the tags of its accounts.
 	plain string
+	// want is how to look the title up on TMDB, when its id is not known.
+	want *tmdb.Want
 }
 
 // BareName is the title without the year suffix added for display.
@@ -64,10 +69,13 @@ type Stats struct {
 	MultiAccount int
 	PosterMerges int
 	// GuideByName counts the channels that took the guide id of the guide channel of their name.
-	GuideByName      int
-	Accounts         map[string]*AccountStats
-	BlockedContent   map[string]int
-	HiddenCategories map[string]int
+	GuideByName int
+	// TMDBTitles counts the titles whose TMDB id is known; TMDBMerges, the joins of copies that share it; TMDBArtwork, the
+	// titles that took their poster from TMDB.
+	TMDBTitles, TMDBMerges, TMDBArtwork int
+	Accounts                            map[string]*AccountStats
+	BlockedContent                      map[string]int
+	HiddenCategories                    map[string]int
 }
 
 type Section struct {
@@ -87,6 +95,8 @@ type Section struct {
 	byCategory sync.Map
 	// ledLists are the lists with artwork led through the proxy, by prefix, built when first asked for.
 	ledLists sync.Map
+	// wants are the titles to look up on TMDB, newest first.
+	wants []tmdb.Want
 }
 
 func (s *Section) Lookup(id int64) *Title { return s.index[id] }
@@ -98,3 +108,24 @@ type Catalog struct {
 }
 
 func (c *Catalog) Section(kind xtream.Kind) *Section { return c.sections[kind] }
+
+// Wants are the films and series to look up on TMDB, newest first, a film and a series in turn.
+func (c *Catalog) Wants() []tmdb.Want {
+	var films, series []tmdb.Want
+	if section := c.sections[xtream.VOD]; section != nil {
+		films = section.wants
+	}
+	if section := c.sections[xtream.Series]; section != nil {
+		series = section.wants
+	}
+	wants := make([]tmdb.Want, 0, len(films)+len(series))
+	for i := range max(len(films), len(series)) {
+		if i < len(films) {
+			wants = append(wants, films[i])
+		}
+		if i < len(series) {
+			wants = append(wants, series[i])
+		}
+	}
+	return wants
+}

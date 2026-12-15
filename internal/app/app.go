@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"path/filepath"
+	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"iptv-steady/internal/ranking"
 	"iptv-steady/internal/relay"
 	"iptv-steady/internal/settings"
+	"iptv-steady/internal/tmdb"
 	"iptv-steady/internal/xtream"
 )
 
@@ -167,4 +170,52 @@ func (a *App) Report(out io.Writer, days int) error {
 		names = append(names, account.Name)
 	}
 	return a.board.WriteReport(out, names, time.Now())
+}
+
+// LookUp looks random films and series of the saved catalog up on TMDB, those whose TMDB id is not known, and prints
+// what each was found to be, without keeping anything: to see how many are found, and whether rightly, before the
+// server looks them all up.
+func (a *App) LookUp(ctx context.Context, out io.Writer, titles int, seed uint64) error {
+	if !a.catalog.Peek() {
+		return errors.New("no saved catalog: run sync first")
+	}
+	resolver := a.catalog.TMDB()
+	if !resolver.Searching() {
+		return errors.New("catalog.tmdb.token is not set")
+	}
+	wants := a.catalog.Current().Wants()
+	if seed == 0 {
+		seed = rand.Uint64()
+	}
+	random := rand.New(rand.NewPCG(seed, seed))
+	random.Shuffle(len(wants), func(i, j int) { wants[i], wants[j] = wants[j], wants[i] })
+	wants = wants[:min(titles, len(wants))]
+	fmt.Fprintf(out, "Looking up %d titles without a TMDB id. Seed %d: run again with -seed %d for the same titles.\n", len(wants), seed, seed)
+	started := time.Now()
+	found := map[tmdb.Kind]int{}
+	asked := map[tmdb.Kind]int{}
+	for _, want := range wants {
+		picked, ok, err := resolver.Resolve(ctx, want)
+		if err != nil {
+			return err
+		}
+		asked[want.Kind]++
+		name := fmt.Sprintf("%s %q", want.Kind, strings.Join(want.Names, " | "))
+		if want.Year > 0 {
+			name += fmt.Sprintf(" (%d)", want.Year)
+		}
+		if !ok {
+			fmt.Fprintf(out, "  none   %s\n", name)
+			continue
+		}
+		found[want.Kind]++
+		fmt.Fprintf(out, "  found  %s -> %q / %q (%d) %s\n", name, picked.Entry.Title, picked.Entry.Original, picked.Entry.Year, picked.Ref)
+	}
+	for _, kind := range []tmdb.Kind{tmdb.Movie, tmdb.TV} {
+		if asked[kind] > 0 {
+			fmt.Fprintf(out, "%s: %d of %d found (%.0f%%)\n", kind, found[kind], asked[kind], 100*float64(found[kind])/float64(asked[kind]))
+		}
+	}
+	fmt.Fprintf(out, "%d requests in %s; %d titles wait to be looked up in all.\n", resolver.Requests(), time.Since(started).Round(time.Second), len(a.catalog.Current().Wants()))
+	return nil
 }

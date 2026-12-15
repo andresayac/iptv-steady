@@ -409,6 +409,38 @@ func TestMovieDetailsTakeTheRunningTimeFromAnotherCopy(t *testing.T) {
 	}
 }
 
+func TestAFilmsProvidersNamingItsTMDBTitleJoinTheirCopies(t *testing.T) {
+	english, _ := libraryPanel(t, "10", testkit.Content(1024))
+	english.SetList("get_vod_info", `{"info":{"plot":"a plot","tmdb_id":"14160"}}`)
+	spanish := testkit.NewPanel(t)
+	spanish.SetList("get_vod_categories", `[{"category_id":"1","category_name":"Drama"}]`)
+	spanish.SetList("get_vod_streams", `[{"name":"Altamente (2009)","stream_id":"20","category_id":"1","container_extension":"mp4"}]`)
+	spanish.SetList("get_vod_info", `{"info":{"tmdb":14160}}`)
+	s := newStand(t, english, spanish)
+	s.sync()
+	films := s.rows("get_vod_streams")
+	if len(films) != 2 {
+		t.Fatalf("films = %v, want the two names apart before any details are read", films)
+	}
+
+	for _, film := range films {
+		s.get(s.api("get_vod_info", "vod_id", id(film["stream_id"])))
+	}
+	s.sync()
+
+	films = s.rows("get_vod_streams")
+	if len(films) != 1 || films[0]["tmdb"] != "14160" {
+		t.Fatalf("films = %v, want one with TMDB id 14160", films)
+	}
+	_, _, body := s.get(s.api("get_vod_info", "vod_id", id(films[0]["stream_id"])))
+	var details struct {
+		Info map[string]any `json:"info"`
+	}
+	if err := json.Unmarshal(body, &details); err != nil || details.Info["tmdb_id"] != "14160" {
+		t.Fatalf("details = %s", body)
+	}
+}
+
 func TestOpeningAMoviesPageMeasuresItsCopiesWithRankingOn(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		first, firstPath := libraryPanel(t, "10", testkit.Content(1024))
