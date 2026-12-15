@@ -2,7 +2,9 @@ package catalog
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"iptv-steady/internal/config"
 	"iptv-steady/internal/tmdb"
@@ -100,5 +102,30 @@ func TestFilmsAndSeriesAreLookedUpInTurnNewestFirst(t *testing.T) {
 	}
 	if !slices.Equal(order, []string{"f1", "s1", "f2", "f3"}) {
 		t.Fatalf("order = %v", order)
+	}
+}
+
+func TestSeasonsListedAsSeriesJoinOnlyTheSameSeasonByTMDB(t *testing.T) {
+	builder, _ := newTestBuilder(t, nil)
+	season := func(id, name, year string) xtream.Stream {
+		return xtream.Stream{SeriesID: xtream.Text(id), Name: xtream.Text(name), Year: xtream.Text(year), CategoryID: "1"}
+	}
+	catalog := func(streams ...xtream.Stream) *xtream.Catalog {
+		return &xtream.Catalog{FetchedAt: time.Now(), Categories: map[xtream.Kind][]xtream.Category{xtream.Series: {{ID: "1", Name: "Drama"}}}, Streams: map[xtream.Kind][]xtream.Stream{xtream.Series: streams}}
+	}
+	builder.SetTMDB(knownTMDB{given: map[string]tmdb.Ref{"tv|a|1": "tv:69740", "tv|a|2": "tv:69740", "tv|b|9": "tv:69740"}})
+
+	section := builder.Build([]Source{
+		{Account: "a", Data: catalog(season("1", "Ozark T1", "2017"), season("2", "Ozark T2", "2018"))},
+		{Account: "b", Data: catalog(season("9", "Ozark Temporada 1", "2017"))},
+	}).Section(xtream.Series)
+
+	if len(section.Titles) != 2 {
+		t.Fatalf("series = %v, want the first season's two copies joined and the second season apart", names(section))
+	}
+	for _, title := range section.Titles {
+		if title.TMDB != "69740" || len(title.Copies) != map[bool]int{true: 2, false: 1}[strings.Contains(title.Name, "T1")] {
+			t.Fatalf("%q has %d copies and TMDB id %q", title.Name, len(title.Copies), title.TMDB)
+		}
 	}
 }

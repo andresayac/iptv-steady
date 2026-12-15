@@ -39,7 +39,7 @@ func TestATitleIsTheCandidateOfItsNameAndYear(t *testing.T) {
 		{"never one without a year when the title has one", []Candidate{candidate("6", "Coco", "Coco", 0)}, "Coco", 2017, ""},
 		{"two of the same year are none", []Candidate{candidate("1", "Alone", "Alone", 2020), candidate("2", "Alone", "Alone", 2020)}, "Alone", 2020, ""},
 	} {
-		picked, ok := choose(c.candidates, c.name, c.year)
+		picked, ok := choose(c.candidates, c.name, spanOf(c.year, 0))
 		if got := picked.Ref; got != c.want || ok != (c.want != "") {
 			t.Errorf("%s: picked %q (%v), want %q", c.about, got, ok, c.want)
 		}
@@ -293,5 +293,27 @@ func TestNamesWithAPartInBracketsAreSearchedByEachPart(t *testing.T) {
 		if got := searchNames(c.names); !slices.Equal(got, c.want) {
 			t.Errorf("searchNames(%q) = %q, want %q", c.names, got, c.want)
 		}
+	}
+}
+
+func TestASeasonListedAsASeriesIsLookedUpAsItsSeries(t *testing.T) {
+	for name, want := range map[string]struct {
+		series string
+		season int
+	}{
+		"Ozark T1": {"Ozark", 1}, "Cuna de Lobos S1": {"Cuna de Lobos", 1}, "Takki Temp.1": {"Takki", 1},
+		"Vera Temporada 7": {"Vera", 7}, "Star Trek: Discovery T3": {"Star Trek: Discovery", 3}, "Smallville T09": {"Smallville", 9},
+		"Ozark": {"Ozark", 0}, "Blink-182": {"Blink-182", 0}, "T2": {"T2", 0},
+	} {
+		if series, season := Season(name); series != want.series || season != want.season {
+			t.Errorf("Season(%q) = %q, %d; want %q, %d", name, series, season, want.series, want.season)
+		}
+	}
+	smallville := []Candidate{{Ref: "tv:4604", Entry: Entry{Title: "Smallville", Year: 2001}}}
+	if _, ok := choose(smallville, "Smallville", spanOf(2009, 9)); !ok {
+		t.Error("the ninth season of a series of 2001, dated 2009, did not take it")
+	}
+	if _, ok := choose(smallville, "Smallville", spanOf(2009, 1)); ok {
+		t.Error("the first season of a series dated 2009 took one of 2001")
 	}
 }

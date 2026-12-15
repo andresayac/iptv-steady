@@ -163,9 +163,11 @@ type row struct {
 	// guide is the guide id a rule gives the channel, when guided.
 	guide  string
 	guided bool
-	// tmdb is the TMDB title the copy is; given is set when its provider said so.
-	tmdb  tmdb.Ref
-	given bool
+	// tmdb is the TMDB title the copy is; given is set when its provider said so. season is the season a series' copy
+	// holds alone, as providers that list each season as a series name it: "Ozark T2".
+	tmdb   tmdb.Ref
+	given  bool
+	season int
 }
 
 type group struct {
@@ -382,6 +384,9 @@ func (b *Builder) row(kind xtream.Kind, account string, priority int, stream *xt
 	}
 	r.poster = b.names.posterKey(stream.Artwork(kind))
 	if kind != xtream.Live && b.tmdb != nil {
+		if kind == xtream.Series {
+			_, r.season = tmdb.Season(name)
+		}
 		r.tmdb = b.tmdb.Given(tmdbKind(kind), account, id)
 		r.given = r.tmdb != ""
 		if !r.given && r.key != unnamed {

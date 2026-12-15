@@ -248,38 +248,49 @@ func (r *Resolver) Resolve(ctx context.Context, w Want) (Candidate, bool, error)
 	if r.client == nil {
 		return Candidate{}, false, errors.New("no TMDB token")
 	}
-	queries := searchNames(w.Names)
-	years := []int{0}
-	if w.Year > 0 {
-		years = append(years, w.Year)
+	names, season := w.Names, 0
+	if w.Kind == TV {
+		names = make([]string, len(w.Names))
+		for i, name := range w.Names {
+			var marked int
+			if names[i], marked = Season(name); marked > season {
+				season = marked
+			}
+		}
+	}
+	queries := searchNames(names)
+	years := spanOf(w.Year, season)
+	searches := []int{0}
+	// A season's year is not its series'.
+	if years.year != 0 {
+		searches = append(searches, years.year)
 	}
 	var near []Candidate
 	for _, name := range queries {
-		for _, year := range years {
+		for _, year := range searches {
 			candidates, err := r.client.search(ctx, w.Kind, name, year)
 			if err != nil {
 				return Candidate{}, false, err
 			}
-			if picked, ok := choose(candidates, name, w.Year); ok {
+			if picked, ok := choose(candidates, name, years); ok {
 				return picked, true, nil
 			}
-			near = appendNear(near, candidates, w.Year)
+			near = appendNear(near, candidates, years)
 		}
 	}
-	return r.verify(ctx, near, queries, w.Year)
+	return r.verify(ctx, near, queries, years)
 }
 
 // maxVerified bounds the titles read with all their names, for each title looked up.
 const maxVerified = 3
 
-// appendNear adds the candidates from a year at most one apart from the title's, or all when it has none, up to
-// maxVerified.
-func appendNear(near, candidates []Candidate, year int) []Candidate {
+// appendNear adds the candidates from the title's span of years, up to maxVerified.
+func appendNear(near, candidates []Candidate, years span) []Candidate {
 	for _, c := range candidates {
 		if len(near) == maxVerified {
 			break
 		}
-		if year > 0 && (c.Entry.Year == 0 || abs(c.Entry.Year-year) > 1) {
+		if !years.holds(c.Entry.Year) {
 			continue
 		}
 		if !slices.ContainsFunc(near, func(known Candidate) bool { return known.Ref == c.Ref }) {
@@ -291,7 +302,7 @@ func appendNear(near, candidates []Candidate, year int) []Candidate {
 
 // verify takes the one candidate known by one of the names, as choose does: the one of the title's year when several
 // are, none when that leaves more than one.
-func (r *Resolver) verify(ctx context.Context, near []Candidate, queries []string, year int) (Candidate, bool, error) {
+func (r *Resolver) verify(ctx context.Context, near []Candidate, queries []string, years span) (Candidate, bool, error) {
 	wanted := make([]string, 0, len(queries))
 	for _, query := range queries {
 		wanted = append(wanted, comparable(query))
@@ -308,7 +319,7 @@ func (r *Resolver) verify(ctx context.Context, near []Candidate, queries []strin
 		if slices.ContainsFunc(names, func(name string) bool { return name != "" && slices.Contains(wanted, comparable(name)) }) {
 			c.Entry = entry
 			known = append(known, c)
-			if entry.Year == year {
+			if years.year != 0 && entry.Year == years.year {
 				sameYear = append(sameYear, c)
 			}
 		}
@@ -316,7 +327,7 @@ func (r *Resolver) verify(ctx context.Context, near []Candidate, queries []strin
 	switch {
 	case len(known) == 1:
 		return known[0], true, nil
-	case year > 0 && len(sameYear) == 1:
+	case len(sameYear) == 1:
 		return sameYear[0], true, nil
 	}
 	return Candidate{}, false, nil

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"sort"
@@ -165,18 +166,26 @@ func linkByPoster(rows []*row, links *links, maxTitles, tolerance int) int {
 	return merges
 }
 
-// linkByTMDB joins rows that are one TMDB title, such as a film each provider names in another language. Years still
-// keep rows apart, against a wrong id.
+// linkByTMDB joins rows that are one TMDB title, such as a film each provider names in another language. A copy of one
+// season of a series joins only copies of that season, or episodes of different seasons would play in its place. Years
+// still keep rows apart, against a wrong id.
 func linkByTMDB(rows []*row, links *links, tolerance int) int {
-	byRef := map[tmdb.Ref][]int{}
+	type title struct {
+		ref    tmdb.Ref
+		season int
+	}
+	byRef := map[title][]int{}
 	for i, r := range rows {
 		if r.tmdb != "" {
-			byRef[r.tmdb] = append(byRef[r.tmdb], i)
+			byRef[title{r.tmdb, r.season}] = append(byRef[title{r.tmdb, r.season}], i)
 		}
 	}
 	merges := 0
-	for _, ref := range slices.Sorted(maps.Keys(byRef)) {
-		merges += linkNearYears(rows, links, byRef[ref], tolerance)
+	keys := slices.SortedFunc(maps.Keys(byRef), func(x, y title) int {
+		return cmp.Or(cmp.Compare(x.ref, y.ref), cmp.Compare(x.season, y.season))
+	})
+	for _, key := range keys {
+		merges += linkNearYears(rows, links, byRef[key], tolerance)
 	}
 	return merges
 }
